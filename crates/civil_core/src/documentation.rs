@@ -87,10 +87,11 @@ fn footprint_wall(start: Point2, end: Point2, thickness: f64) -> Vec<Point2> {
     ]
 }
 
-fn outline(element: &Element) -> Vec<Point2> {
+pub(crate) fn outline(element: &Element) -> Vec<Point2> {
     match element {
         Element::Wall(w) => footprint_wall(w.start, w.end, w.thickness_m),
         Element::Slab(s) => s.polygon.clone(),
+        Element::Extrusion(s) => s.outline(),
     }
 }
 
@@ -99,12 +100,27 @@ fn vertical_limits(project: &Project, element: &Element) -> (f64, f64) {
     match element {
         Element::Wall(w) => (z, z + w.height_m),
         Element::Slab(s) => (z - s.thickness_m, z),
+        Element::Extrusion(s) => s.limits(z),
     }
 }
 
 pub fn model_wireframe(project: &Project) -> Vec<ModelEdge> {
+    wireframe(project, project.elements.iter())
+}
+
+pub fn legacy_wireframe(project: &Project) -> Vec<ModelEdge> {
+    wireframe(
+        project,
+        project
+            .elements
+            .iter()
+            .filter(|e| !matches!(e, Element::Extrusion(_))),
+    )
+}
+
+fn wireframe<'a>(project: &Project, elements: impl Iterator<Item = &'a Element>) -> Vec<ModelEdge> {
     let mut out = Vec::new();
-    for element in &project.elements {
+    for element in elements {
         let poly = outline(element);
         if poly.len() < 3 {
             continue;
@@ -319,8 +335,6 @@ fn pdf_literal(text: &str) -> String {
     result.push(')');
     result
 }
-
-const PT_PER_MM: f64 = 72.0 / 25.4;
 
 fn pdf_text(cmd: &mut String, x: f64, y: f64, size: f64, label: &str) {
     cmd.push_str(&format!(
@@ -578,7 +592,7 @@ pub fn export_sheet_pdf(project: &Project, sheet: &Sheet) -> Result<Vec<u8>, Str
     }
     // Tiny, deterministic PDF 1.4 writer for vector paths and annotations.
     let stream_bytes = cmd.as_bytes();
-    let objects = vec![
+    let objects = [
         "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
         "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
         format!(

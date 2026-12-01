@@ -16,6 +16,20 @@ class TestProjectInspection(unittest.TestCase):
         validate_project(self.project)
         self.assertEqual(project_summary(self.project)["elements"], 0)
 
+    def test_extrusion_and_invalid_edits(self):
+        solid = dict(type="extrusion", id="S1", level_id="P0", height_m=2.5,
+                     profile=[[0, 0], [3, 0], [1, 2]], translation_m=[3, 4, 1],
+                     properties={"disciplina": "Arquitetura"})
+        self.project["elements"].append(solid)
+        validate_project(self.project)
+        for key, bad in [("height_m", 0), ("translation_m", [0, 0, float("nan")]),
+                         ("profile", [[0, 0], [2, 2], [2, 0], [0, 2]]),
+                         ("profile", [[0, 0], [1, 0], [2, 0]])]:
+            with self.subTest(key=key):
+                sample = {**self.project, "elements": [{**solid, key: bad}]}
+                with self.assertRaises(ValueError):
+                    validate_project(sample)
+
     def test_level_metadata(self):
         self.assertEqual(project_summary(self.project)["levels"], 1)
 

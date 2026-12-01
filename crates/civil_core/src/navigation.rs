@@ -428,10 +428,10 @@ impl Workspace {
             {
                 return Err("Ponto de vista inválido ou repetido".into());
             }
-            if let Some(level_id) = &v.level_id {
-                if !levels.iter().any(|level| &level.id == level_id) {
-                    return Err(format!("Pavimento de vista inexistente: {level_id}"));
-                }
+            if let Some(level_id) = &v.level_id
+                && !levels.iter().any(|level| &level.id == level_id)
+            {
+                return Err(format!("Pavimento de vista inexistente: {level_id}"));
             }
         }
         ids.clear();
@@ -535,7 +535,7 @@ mod tests {
 
     #[test]
     fn different_drag_directions_select_differently() {
-        let objects = vec![
+        let objects = [
             (
                 "inside",
                 ScreenBounds::from_points([20.0, 20.0], [40.0, 40.0]),

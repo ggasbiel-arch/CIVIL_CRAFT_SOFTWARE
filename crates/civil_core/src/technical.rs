@@ -166,16 +166,17 @@ pub fn derived_dimensions(project: &Project, point: &Viewpoint) -> Vec<Dimension
                             });
                         }
                     }
-                    Element::Slab(s) => {
-                        if s.polygon.len() < 2 {
+                    Element::Slab(_) | Element::Extrusion(_) => {
+                        let polygon = crate::documentation::outline(e);
+                        if polygon.len() < 2 {
                             continue;
                         }
                         let mut best = 0.0;
                         let mut a = [0.0, 0.0];
                         let mut b = [0.0, 0.0];
-                        for i in 0..s.polygon.len() {
-                            let p = s.polygon[i];
-                            let q = s.polygon[(i + 1) % s.polygon.len()];
+                        for i in 0..polygon.len() {
+                            let p = polygon[i];
+                            let q = polygon[(i + 1) % polygon.len()];
                             let len = (q[0] - p[0]).hypot(q[1] - p[1]);
                             if len > best {
                                 best = len;
@@ -188,7 +189,7 @@ pub fn derived_dimensions(project: &Project, point: &Viewpoint) -> Vec<Dimension
                                 start: a,
                                 end: b,
                                 length_m: best,
-                                element_id: s.id.clone(),
+                                element_id: e.id().to_owned(),
                             });
                         }
                     }
@@ -254,13 +255,13 @@ fn diag_segments(
         }
         for y in [min[1], max[1]] {
             let x = if ascending { y - c } else { c - y };
-            if x >= min[0] - EPS && x <= max[0] + EPS {
-                if hits
+            if x >= min[0] - EPS
+                && x <= max[0] + EPS
+                && hits
                     .iter()
                     .all(|p: &Point2| (p[0] - x).abs() > EPS || (p[1] - y).abs() > EPS)
-                {
-                    hits.push([x, y]);
-                }
+            {
+                hits.push([x, y]);
             }
         }
         if hits.len() >= 2 {
@@ -349,6 +350,10 @@ fn prism(element: &Element, z: f64) -> (Vec<Point2>, f64, f64) {
             )
         }
         Element::Slab(s) => (s.polygon.clone(), z - s.thickness_m, z),
+        Element::Extrusion(s) => {
+            let (lo, hi) = s.limits(z);
+            (s.outline(), lo, hi)
+        }
     }
 }
 fn segment_hits_prism(
@@ -378,7 +383,7 @@ fn segment_hits_prism(
         let offset = [a[0] - origin[0], a[1] - origin[1]];
         let t = cross(offset, side) / denom;
         let u = cross(offset, [dir[0], dir[1]]) / denom;
-        if t > 1e-6 && t < 1.0 - 1e-5 && u >= -EPS && u <= 1.0 + EPS {
+        if t > 1e-6 && t < 1.0 - 1e-5 && (-EPS..=1.0 + EPS).contains(&u) {
             let height = origin[2] + t * dir[2];
             if height >= low - EPS && height <= high + EPS {
                 return true;
@@ -483,24 +488,24 @@ pub fn hidden_line_drawing(
                     open = Some(a);
                 }
                 last = b;
-            } else if let Some(start) = open.take() {
-                if let (Some(pa), Some(pb)) = (projection(start), projection(a)) {
-                    drawing.lines.push(DrawingLine {
-                        start: pa,
-                        end: pb,
-                        element_id: edge.element_id.clone(),
-                    });
-                }
-            }
-        }
-        if let Some(start) = open.take() {
-            if let (Some(pa), Some(pb)) = (projection(start), projection(last)) {
+            } else if let Some(start) = open.take()
+                && let (Some(pa), Some(pb)) = (projection(start), projection(a))
+            {
                 drawing.lines.push(DrawingLine {
                     start: pa,
                     end: pb,
                     element_id: edge.element_id.clone(),
                 });
             }
+        }
+        if let Some(start) = open.take()
+            && let (Some(pa), Some(pb)) = (projection(start), projection(last))
+        {
+            drawing.lines.push(DrawingLine {
+                start: pa,
+                end: pb,
+                element_id: edge.element_id.clone(),
+            });
         }
     }
     drawing

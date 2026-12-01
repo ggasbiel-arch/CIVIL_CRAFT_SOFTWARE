@@ -1,6 +1,8 @@
 //! Projeto 2 — núcleo paramétrico inicial (não contém um kernel B-Rep).
 pub mod components;
 pub mod documentation;
+pub mod geometry;
+pub mod history;
 pub mod navigation;
 pub mod technical;
 use serde::{Deserialize, Serialize};
@@ -32,6 +34,7 @@ pub struct Level {
 pub enum Element {
     Wall(Wall),
     Slab(Slab),
+    Extrusion(geometry::Extrusion),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -57,12 +60,14 @@ impl Element {
         match self {
             Self::Wall(w) => &w.id,
             Self::Slab(s) => &s.id,
+            Self::Extrusion(s) => &s.id,
         }
     }
     pub fn level_id(&self) -> &str {
         match self {
             Self::Wall(w) => &w.level_id,
             Self::Slab(s) => &s.level_id,
+            Self::Extrusion(s) => &s.level_id,
         }
     }
 }
@@ -138,16 +143,15 @@ impl Project {
             if !ids.insert(element.id()) {
                 return Err(format!("ID repetido: {}", element.id()));
             }
-            if !self
+            let level = self
                 .levels
                 .iter()
-                .any(|level| level.id == element.level_id())
-            {
-                return Err(format!("Pavimento não encontrado: {}", element.level_id()));
-            }
+                .find(|level| level.id == element.level_id())
+                .ok_or_else(|| format!("Pavimento não encontrado: {}", element.level_id()))?;
             match element {
                 Element::Wall(w) => validate_wall(w)?,
                 Element::Slab(s) => validate_slab(s)?,
+                Element::Extrusion(s) => s.validate(level.elevation_m)?,
             }
         }
         self.workspace.validate(&self.levels)?;

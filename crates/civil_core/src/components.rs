@@ -30,20 +30,20 @@ impl Parameter {
         if !self.value.is_finite() {
             return Err(format!("{key}: valor não finito"));
         }
-        if let Some(min) = self.min {
-            if !min.is_finite() || self.value < min {
-                return Err(format!("{key}: abaixo do mínimo"));
-            }
+        if let Some(min) = self.min
+            && (!min.is_finite() || self.value < min)
+        {
+            return Err(format!("{key}: abaixo do mínimo"));
         }
-        if let Some(max) = self.max {
-            if !max.is_finite() || self.value > max {
-                return Err(format!("{key}: acima do máximo"));
-            }
+        if let Some(max) = self.max
+            && (!max.is_finite() || self.value > max)
+        {
+            return Err(format!("{key}: acima do máximo"));
         }
-        if let (Some(min), Some(max)) = (self.min, self.max) {
-            if min > max {
-                return Err(format!("{key}: intervalo inválido"));
-            }
+        if let (Some(min), Some(max)) = (self.min, self.max)
+            && min > max
+        {
+            return Err(format!("{key}: intervalo inválido"));
         }
         Ok(())
     }

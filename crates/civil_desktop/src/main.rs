@@ -1,8 +1,9 @@
+mod cad;
 use civil_core::documentation::{self, Sheet, SheetPlacement};
 use civil_core::navigation::{
-    Camera, ProjectionMode, PublishFormat, PublishItem, PublishSource, PublisherSet, SavedView,
-    Schedule, ScheduleKind, ScreenBounds, SelectionMode, ViewpointKind, Workspace,
-    select_projected, selection_mode,
+    Camera, ProjectionMode, PublishFormat, PublishItem, PublishSource, PublisherSet, Schedule,
+    ScheduleKind, ScreenBounds, SelectionMode, ViewpointKind, Workspace, select_projected,
+    selection_mode,
 };
 use civil_core::technical::{self, GraphicPreset, HatchPattern, PrintScale};
 use civil_core::{Level, Project};
@@ -18,6 +19,7 @@ enum NavigatorTab {
 }
 
 struct StudioApp {
+    cad: cad::Cad,
     project: Project,
     file_path: String,
     status: String,
@@ -60,6 +62,7 @@ impl Default for StudioApp {
             .unwrap_or_default();
         Self {
             project,
+            cad: Default::default(),
             file_path: "meu_projeto.bim.json".into(),
             status: "Projeto novo. Use Arquivo > Informações do projeto para cadastrar os dados."
                 .into(),
@@ -116,6 +119,7 @@ impl StudioApp {
         self.selected_schedule.clear();
         self.selected_sheet.clear();
         self.preview_sheet = false;
+        self.cad = Default::default();
         self.project = project;
     }
 
@@ -316,7 +320,7 @@ impl StudioApp {
 
     fn add_view_to_sheet(&mut self) {
         let view_id = self.selected_view.clone();
-        let Some(saved) = self
+        let Some(_saved) = self
             .project
             .workspace
             .saved_views
@@ -636,21 +640,20 @@ impl StudioApp {
                     .viewpoints
                     .iter_mut()
                     .find(|v| v.id == self.active_viewpoint)
+                    && matches!(view.kind, ViewpointKind::Section | ViewpointKind::Elevation)
                 {
-                    if matches!(view.kind, ViewpointKind::Section | ViewpointKind::Elevation) {
-                        ui.separator();
-                        ui.label("Plano de corte / direção de elevação");
-                        ui.horizontal(|ui| {
-                            ui.label("X (m)");
-                            ui.add(egui::DragValue::new(&mut view.marker[0]).speed(0.1));
-                            ui.label("Y (m)");
-                            ui.add(egui::DragValue::new(&mut view.marker[1]).speed(0.1));
-                        });
-                        ui.horizontal(|ui| {
-                            ui.label("Orientação (°)");
-                            ui.add(egui::DragValue::new(&mut view.camera.yaw_deg).speed(1.0));
-                        });
-                    }
+                    ui.separator();
+                    ui.label("Plano de corte / direção de elevação");
+                    ui.horizontal(|ui| {
+                        ui.label("X (m)");
+                        ui.add(egui::DragValue::new(&mut view.marker[0]).speed(0.1));
+                        ui.label("Y (m)");
+                        ui.add(egui::DragValue::new(&mut view.marker[1]).speed(0.1));
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Orientação (°)");
+                        ui.add(egui::DragValue::new(&mut view.camera.yaw_deg).speed(1.0));
+                    });
                 }
                 ui.text_edit_singleline(&mut self.viewpoint_name);
                 ui.horizontal_wrapped(|ui| {
@@ -1089,6 +1092,27 @@ impl StudioApp {
                         ui.close();
                     }
                 });
+                if ui
+                    .button("Extrusão")
+                    .on_hover_text("Criar ou editar um sólido a partir de um perfil convexo")
+                    .clicked()
+                {
+                    self.cad.open = true;
+                    if (self.preview_sheet
+                        || !self.project.workspace.viewpoints.iter().any(|v| {
+                            v.id == self.active_viewpoint && v.kind == ViewpointKind::ThreeD
+                        }))
+                        && let Some(id) = self
+                            .project
+                            .workspace
+                            .viewpoints
+                            .iter()
+                            .find(|v| v.kind == ViewpointKind::ThreeD)
+                            .map(|v| v.id.clone())
+                    {
+                        self.activate_viewpoint(&id);
+                    }
+                }
                 if ui.button("Salvar vista").clicked() {
                     self.capture_saved_view();
                 }
@@ -1390,7 +1414,7 @@ impl StudioApp {
             .find(|v| v.id == self.active_viewpoint)
         {
             if active.kind == ViewpointKind::ThreeD {
-                for edge in documentation::model_wireframe(&self.project) {
+                for edge in documentation::legacy_wireframe(&self.project) {
                     if let (Some(a), Some(b)) = (
                         camera.project(edge.start, w, h),
                         camera.project(edge.end, w, h),
@@ -1401,6 +1425,12 @@ impl StudioApp {
                         );
                     }
                 }
+                let click = if !self.orbit_tool && response.clicked_by(PointerButton::Primary) {
+                    response.interact_pointer_pos()
+                } else {
+                    None
+                };
+                self.cad.draw_solids(&self.project, rect, &painter, click);
             } else {
                 let drawing = documentation::render_viewpoint(&self.project, active);
                 if let Some((minimum, maximum)) = drawing.bounds() {
@@ -1505,15 +1535,15 @@ impl StudioApp {
                 self.drag_start = None;
                 self.drag_end = None;
             }
-            if response.clicked_by(PointerButton::Primary) {
-                if let Some(p) = response.interact_pointer_pos() {
-                    let local = [f64::from(p.x - rect.left()), f64::from(p.y - rect.top())];
-                    self.selected_markers = marker_bounds
-                        .iter()
-                        .filter(|(_, b)| b.intersects(ScreenBounds::from_points(local, local)))
-                        .map(|(id, _)| id.clone())
-                        .collect();
-                }
+            if response.clicked_by(PointerButton::Primary)
+                && let Some(p) = response.interact_pointer_pos()
+            {
+                let local = [f64::from(p.x - rect.left()), f64::from(p.y - rect.top())];
+                self.selected_markers = marker_bounds
+                    .iter()
+                    .filter(|(_, b)| b.intersects(ScreenBounds::from_points(local, local)))
+                    .map(|(id, _)| id.clone())
+                    .collect();
             }
         }
 
@@ -1572,6 +1602,7 @@ fn schedule_csv(project: &Project, kind: ScheduleKind) -> String {
                 let kind = match element {
                     civil_core::Element::Wall(_) => "wall",
                     civil_core::Element::Slab(_) => "slab",
+                    civil_core::Element::Extrusion(_) => "extrusion",
                 };
                 out.push_str(&format!(
                     "{};{};{}\n",
@@ -1625,6 +1656,12 @@ impl eframe::App for StudioApp {
         });
         self.project_info_window(&ctx);
         self.help_window(&ctx);
+        self.cad.panel(
+            &ctx,
+            &mut self.project,
+            &self.active_level,
+            &mut self.status,
+        );
     }
 }
 
