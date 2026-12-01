@@ -27,6 +27,40 @@ def polygon_area(poly: list[list[float]]) -> float:
     )) / 2 if len(poly) >= 3 else 0.0
 
 
+def validate_extrusion(element: dict, level_z: float) -> None:
+    def bounded(value):
+        return isinstance(value, (int, float)) and not isinstance(value, bool) and abs(value) <= 1e7
+
+    profile = element.get("profile")
+    pos = element.get("translation_m")
+    height = element.get("height_m")
+    if (not isinstance(profile, list) or not 3 <= len(profile) <= 128
+            or not isinstance(pos, list) or len(pos) != 3 or not all(map(bounded, pos))
+            or not bounded(height) or height <= 1e-7
+            or not bounded(level_z + pos[2]) or not bounded(level_z + pos[2] + height)
+            or not isinstance(element.get("properties", {}), dict)):
+        raise ValueError("Extrusão inválida")
+    for point in profile:
+        if (not valid_point(point) or not all(map(bounded, point))
+                or not all(bounded(p + t) for p, t in zip(point, pos))):
+            raise ValueError("Coordenada de perfil inválida")
+    orientation = None
+    for i, a in enumerate(profile):
+        j = (i + 1) % len(profile)
+        b = profile[j]
+        length = math.dist(a, b)
+        if length <= 1e-7:
+            raise ValueError("Aresta degenerada")
+        for k, p in enumerate(profile):
+            if k in (i, j):
+                continue
+            cross = (b[0]-a[0])*(p[1]-a[1]) - (b[1]-a[1])*(p[0]-a[0])
+            if orientation is None:
+                orientation = 1 if cross > 0 else -1
+            if orientation * cross <= 1e-7 * length:
+                raise ValueError("Perfil deve ser estritamente convexo")
+
+
 def validate_project(project: dict) -> None:
     if project.get("schema_version") != 1:
         raise ValueError("Versão do schema não suportada")
@@ -52,6 +86,12 @@ def validate_project(project: dict) -> None:
             raise ValueError("Elemento com ID duplicado ou pavimento inválido")
         ids.add(eid)
         kind = element.get("type")
+        if kind == "extrusion":
+            if not eid.strip():
+                raise ValueError("ID de extrusão vazio")
+            level = next(l for l in levels if l["id"] == element["level_id"])
+            validate_extrusion(element, level["elevation_m"])
+            continue
         if kind == "wall":
             if not valid_point(element.get("start")) or not valid_point(element.get("end")):
                 raise ValueError(f"Coordenadas da parede {eid} inválidas")

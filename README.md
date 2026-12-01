@@ -2,6 +2,15 @@
 
 Software CAD/BIM independente, separado do Projeto 1 (plugin SketchUp).
 
+## E4 — Criar e editar uma extrusão
+
+1. Selecione o pavimento de trabalho e clique em **Extrusão**. Na janela, informe um par de coordenadas X Y em metros por linha, percorrendo o contorno de um polígono convexo.
+2. Ajuste a altura e clique em **Criar sólido**. Clique sobre uma face na vista 3D para selecionar o objeto. **Aramado** alterna a representação.
+3. Edite o perfil, a altura ou a posição X/Y/Z no pavimento e clique em **Aplicar**. **Novo** inicia outro sólido. **Excluir**, **Desfazer** e **Refazer** atuam sobre as operações da sessão.
+4. Use **Arquivo → Salvar projeto** e **Abrir projeto** com o caminho indicado na barra inferior. As vistas, tabelas de elementos e pranchas vinculadas usam os parâmetros salvos. A altura da base em coordenadas globais soma a cota do pavimento e a posição Z.
+
+[Contratos, bibliotecas avaliadas e limites da etapa E4](docs/adr/E4-extrusao.md)
+
 ## E3 — Escalas físicas, estilos e documentação técnica (implementação inicial)
 
 - **Escala real no PDF:** planta, corte, elevação e detalhe usam 1:N em milímetros físicos. A exportação é recusada quando a vista não cabe no quadro; perspectivas 3D permanecem *SEM ESCALA*.
