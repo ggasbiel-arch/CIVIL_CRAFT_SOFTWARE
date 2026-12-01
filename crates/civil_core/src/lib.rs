@@ -1,7 +1,7 @@
 //! Projeto 2 — núcleo paramétrico inicial (não contém um kernel B-Rep).
 pub mod components;
-pub mod navigation;
 pub mod documentation;
+pub mod navigation;
 pub mod technical;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -54,10 +54,16 @@ pub struct Slab {
 
 impl Element {
     pub fn id(&self) -> &str {
-        match self { Self::Wall(w) => &w.id, Self::Slab(s) => &s.id }
+        match self {
+            Self::Wall(w) => &w.id,
+            Self::Slab(s) => &s.id,
+        }
     }
     pub fn level_id(&self) -> &str {
-        match self { Self::Wall(w) => &w.level_id, Self::Slab(s) => &s.level_id }
+        match self {
+            Self::Wall(w) => &w.level_id,
+            Self::Slab(s) => &s.level_id,
+        }
     }
 }
 
@@ -65,13 +71,14 @@ impl Wall {
     pub fn length_m(&self) -> f64 {
         (self.end[0] - self.start[0]).hypot(self.end[1] - self.start[1])
     }
-
 }
 
 impl Slab {
     pub fn area_m2(&self) -> f64 {
         let n = self.polygon.len();
-        if n < 3 { return 0.0; }
+        if n < 3 {
+            return 0.0;
+        }
         let mut twice_area = 0.0;
         for i in 0..n {
             let a = self.polygon[i];
@@ -87,50 +94,92 @@ impl Default for Project {
         Self {
             schema_version: SCHEMA_VERSION,
             name: "Projeto sem título".into(),
-            levels: vec![Level { id: "P0".into(), name: "Térreo".into(), elevation_m: 0.0 }],
+            levels: vec![Level {
+                id: "P0".into(),
+                name: "Térreo".into(),
+                elevation_m: 0.0,
+            }],
             elements: vec![],
             information: navigation::ProjectInformation::default(),
-            workspace: navigation::Workspace::new_project(&[
-                Level { id: "P0".into(), name: "Térreo".into(), elevation_m: 0.0 }
-            ]),
+            workspace: navigation::Workspace::new_project(&[Level {
+                id: "P0".into(),
+                name: "Térreo".into(),
+                elevation_m: 0.0,
+            }]),
         }
     }
 }
 
 impl Project {
     pub fn validate(&self) -> Result<(), String> {
-        if self.schema_version != SCHEMA_VERSION { return Err("Versão de projeto incompatível".into()); }
-        if self.name.trim().is_empty() { return Err("Nome do projeto não pode ser vazio".into()); }
+        if self.schema_version != SCHEMA_VERSION {
+            return Err("Versão de projeto incompatível".into());
+        }
+        if self.name.trim().is_empty() {
+            return Err("Nome do projeto não pode ser vazio".into());
+        }
         let mut ids = HashSet::new();
         for level in &self.levels {
-            if level.id.trim().is_empty() || level.name.trim().is_empty() || !level.elevation_m.is_finite() { return Err("Pavimento inválido".into()); }
-            if !ids.insert(level.id.as_str()) { return Err("ID de pavimento repetido".into()); }
+            if level.id.trim().is_empty()
+                || level.name.trim().is_empty()
+                || !level.elevation_m.is_finite()
+            {
+                return Err("Pavimento inválido".into());
+            }
+            if !ids.insert(level.id.as_str()) {
+                return Err("ID de pavimento repetido".into());
+            }
         }
-        if self.levels.is_empty() { return Err("Projeto sem pavimentos".into()); }
+        if self.levels.is_empty() {
+            return Err("Projeto sem pavimentos".into());
+        }
         ids.clear();
         for element in &self.elements {
-            if !ids.insert(element.id()) { return Err(format!("ID repetido: {}", element.id())); }
-            if !self.levels.iter().any(|level| level.id == element.level_id()) { return Err(format!("Pavimento não encontrado: {}", element.level_id())); }
-            match element { Element::Wall(w) => validate_wall(w)?, Element::Slab(s) => validate_slab(s)? }
+            if !ids.insert(element.id()) {
+                return Err(format!("ID repetido: {}", element.id()));
+            }
+            if !self
+                .levels
+                .iter()
+                .any(|level| level.id == element.level_id())
+            {
+                return Err(format!("Pavimento não encontrado: {}", element.level_id()));
+            }
+            match element {
+                Element::Wall(w) => validate_wall(w)?,
+                Element::Slab(s) => validate_slab(s)?,
+            }
         }
         self.workspace.validate(&self.levels)?;
         Ok(())
     }
-
 }
 
-fn valid_xy(point: [f64; 2]) -> bool { point.iter().all(|coord| coord.is_finite()) }
+fn valid_xy(point: [f64; 2]) -> bool {
+    point.iter().all(|coord| coord.is_finite())
+}
 fn validate_wall(wall: &Wall) -> Result<(), String> {
-    if wall.id.trim().is_empty() || !valid_xy(wall.start) || !valid_xy(wall.end)
-        || !wall.thickness_m.is_finite() || wall.thickness_m <= 0.0
-        || !wall.height_m.is_finite() || wall.height_m <= 0.0 || wall.length_m() < 0.01 {
+    if wall.id.trim().is_empty()
+        || !valid_xy(wall.start)
+        || !valid_xy(wall.end)
+        || !wall.thickness_m.is_finite()
+        || wall.thickness_m <= 0.0
+        || !wall.height_m.is_finite()
+        || wall.height_m <= 0.0
+        || wall.length_m() < 0.01
+    {
         return Err(format!("Parede inválida: {}", wall.id));
     }
     Ok(())
 }
 fn validate_slab(slab: &Slab) -> Result<(), String> {
-    if slab.id.trim().is_empty() || slab.polygon.len() < 3 || slab.polygon.iter().any(|p| !valid_xy(*p))
-        || !slab.thickness_m.is_finite() || slab.thickness_m <= 0.0 || slab.area_m2() < 0.0001 {
+    if slab.id.trim().is_empty()
+        || slab.polygon.len() < 3
+        || slab.polygon.iter().any(|p| !valid_xy(*p))
+        || !slab.thickness_m.is_finite()
+        || slab.thickness_m <= 0.0
+        || slab.area_m2() < 0.0001
+    {
         return Err(format!("Laje inválida: {}", slab.id));
     }
     Ok(())
