@@ -1,4 +1,5 @@
 mod cad;
+mod plan;
 use civil_core::documentation::{self, Sheet, SheetPlacement};
 use civil_core::navigation::{
     Camera, ProjectionMode, PublishFormat, PublishItem, PublishSource, PublisherSet, Schedule,
@@ -20,6 +21,7 @@ enum NavigatorTab {
 
 struct StudioApp {
     cad: cad::Cad,
+    rectangle: Option<plan::RectangleTool>,
     project: Project,
     file_path: String,
     status: String,
@@ -63,6 +65,7 @@ impl Default for StudioApp {
         Self {
             project,
             cad: Default::default(),
+            rectangle: None,
             file_path: "meu_projeto.bim.json".into(),
             status: "Projeto novo. Use Arquivo > Informações do projeto para cadastrar os dados."
                 .into(),
@@ -120,6 +123,7 @@ impl StudioApp {
         self.selected_sheet.clear();
         self.preview_sheet = false;
         self.cad = Default::default();
+        self.rectangle = None;
         self.project = project;
     }
 
@@ -1093,10 +1097,22 @@ impl StudioApp {
                     }
                 });
                 if ui
+                    .selectable_label(self.rectangle.is_some(), "Retângulo")
+                    .on_hover_text("Desenhar um retângulo na planta do pavimento ativo")
+                    .clicked()
+                {
+                    if self.rectangle.is_some() {
+                        self.rectangle = None;
+                    } else {
+                        self.begin_rectangle();
+                    }
+                }
+                if ui
                     .button("Extrusão")
                     .on_hover_text("Criar ou editar um sólido a partir de um perfil convexo")
                     .clicked()
                 {
+                    self.rectangle = None;
                     self.cad.open = true;
                     if (self.preview_sheet
                         || !self.project.workspace.viewpoints.iter().any(|v| {
@@ -1123,6 +1139,14 @@ impl StudioApp {
                     }
                 });
                 ui.separator();
+                if self.rectangle.is_some() {
+                    if ui.button("Enquadrar planta").clicked()
+                        && let Some(tool) = &mut self.rectangle
+                    {
+                        tool.fit = true;
+                    }
+                    return;
+                }
                 ui.label("Câmera");
                 let camera = &mut self.project.workspace.camera;
                 egui::ComboBox::from_id_salt("projection_mode")
@@ -1359,6 +1383,9 @@ impl StudioApp {
     }
 
     fn draw_viewport(&mut self, ui: &mut egui::Ui) {
+        if self.draw_rectangle_tool(ui) {
+            return;
+        }
         let size = ui.available_size().max(Vec2::new(100.0, 100.0));
         let (rect, response) = ui.allocate_exact_size(size, Sense::click_and_drag());
         let painter = ui.painter().with_clip_rect(rect);
@@ -1636,6 +1663,14 @@ impl eframe::App for StudioApp {
         }
         self.top_bar(root);
         self.navigator(root);
+        if self.preview_sheet
+            || self
+                .rectangle
+                .as_ref()
+                .is_some_and(|t| t.level != self.active_level || t.view != self.active_viewpoint)
+        {
+            self.rectangle = None;
+        }
         egui::Panel::bottom("status").show(root, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.label("Arquivo:");

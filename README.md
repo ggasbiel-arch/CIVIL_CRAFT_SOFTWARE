@@ -2,6 +2,12 @@
 
 Software CAD/BIM independente, separado do Projeto 1 (plugin SketchUp).
 
+## Desenho preciso em planta
+
+Clique em **Retângulo** para abrir a planta do pavimento ativo. Clique no primeiro canto e em seguida no canto oposto. A prévia acompanha o mouse nos quatro sentidos dos eixos X/Y. A marca amarela identifica o encaixe em um vértice existente ou o alinhamento com um eixo. O encaixe em vértice usa a coordenada exata do modelo. Segure **Alt** para posicionar um ponto livre perto de outro vértice.
+
+Confira a largura e a profundidade ou digite novas medidas em metros, usando ponto ou vírgula decimal. Campos de dimensão vazios preservam os pontos clicados. Informe a altura e confirme com **Extrudar** ou **Enter**. O retângulo vira um sólido editável e o comando fica pronto para desenhar o próximo. **Esc** descarta o desenho em andamento. Use a roda para ampliar em torno do cursor, o botão do meio para mover a planta e **Ver em 3D** para inspecionar o resultado. As vistas, cortes e pranchas usam a mesma extrusão salva no projeto.
+
 ## E4 — Criar e editar uma extrusão
 
 1. Selecione o pavimento de trabalho e clique em **Extrusão**. Na janela, informe um par de coordenadas X Y em metros por linha, percorrendo o contorno de um polígono convexo.

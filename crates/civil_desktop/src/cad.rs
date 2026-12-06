@@ -26,7 +26,7 @@ impl Default for Cad {
     }
 }
 impl Cad {
-    fn solid<'a>(&self, project: &'a Project) -> Option<&'a Extrusion> {
+    pub(super) fn solid<'a>(&self, project: &'a Project) -> Option<&'a Extrusion> {
         project.elements.iter().find_map(|e| match e {
             Element::Extrusion(s) if Some(&s.id) == self.selected.as_ref() => Some(s),
             _ => None,
@@ -68,8 +68,34 @@ impl Cad {
         if profile.len() > 1 && profile.first() == profile.last() {
             profile.pop();
         }
+        self.store_profile(
+            project,
+            level,
+            profile,
+            self.position,
+            self.height,
+            self.selected.clone(),
+        )
+    }
+    pub(super) fn store_profile(
+        &mut self,
+        project: &mut Project,
+        level: &str,
+        profile: Vec<[f64; 2]>,
+        position: [f64; 3],
+        height: f64,
+        existing: Option<String>,
+    ) -> Result<String, String> {
         let mut next_id = None;
-        let mut solid = if let Some(s) = self.solid(project) {
+        let mut solid = if let Some(id) = &existing {
+            let s = project
+                .elements
+                .iter()
+                .find_map(|e| match e {
+                    Element::Extrusion(s) if &s.id == id => Some(s),
+                    _ => None,
+                })
+                .ok_or("Sólido inexistente")?;
             s.clone()
         } else {
             let mut index = project.workspace.next_id;
@@ -91,11 +117,11 @@ impl Cad {
             }
         };
         solid.profile = profile;
-        solid.height_m = self.height;
-        solid.translation_m = self.position;
+        solid.height_m = height;
+        solid.translation_m = position;
         let id = solid.id.clone();
-        let existing = self.selected.as_deref();
-        self.history.edit(project, existing, Some(solid))?;
+        self.history
+            .edit(project, existing.as_deref(), Some(solid))?;
         if let Some(next) = next_id {
             project.workspace.next_id = next;
         }
@@ -108,7 +134,7 @@ impl Cad {
         self.select(project, None);
         Ok("Sólido excluído.".into())
     }
-    fn step(&mut self, project: &mut Project, forward: bool) {
+    pub(super) fn step(&mut self, project: &mut Project, forward: bool) {
         if forward {
             self.history.redo(project)
         } else {
@@ -329,11 +355,15 @@ impl Cad {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use egui::{Event, Modifiers, RawInput};
 
-    fn frame(ctx: &egui::Context, app: &mut StudioApp, events: Vec<Event>) -> egui::FullOutput {
+    pub(crate) fn frame(
+        ctx: &egui::Context,
+        app: &mut StudioApp,
+        events: Vec<Event>,
+    ) -> egui::FullOutput {
         let input = RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280., 800.))),
             events,
@@ -349,7 +379,7 @@ mod tests {
         output.textures_delta.clear();
         output
     }
-    fn click(ctx: &egui::Context, app: &mut StudioApp, pos: Pos2) {
+    pub(crate) fn click(ctx: &egui::Context, app: &mut StudioApp, pos: Pos2) {
         for pressed in [true, false] {
             frame(
                 ctx,
@@ -366,7 +396,7 @@ mod tests {
             );
         }
     }
-    fn button(ctx: &egui::Context, app: &mut StudioApp, label: &str) {
+    pub(crate) fn button(ctx: &egui::Context, app: &mut StudioApp, label: &str) {
         frame(ctx, app, vec![]);
         let output = frame(ctx, app, vec![]);
         let pos = output
