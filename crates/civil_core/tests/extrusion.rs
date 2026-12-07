@@ -154,3 +154,40 @@ fn model_edits_update_linked_views_pdf_and_roundtrip() {
     h.edit(&mut p, Some("S1"), Some(s)).unwrap();
     assert!(!h.can_redo());
 }
+
+#[test]
+fn push_pull_preserves_adjacent_planes_and_metadata_in_both_windings() {
+    use civil_core::geometry::PrismFace;
+    let mut s = solid();
+    for _ in 0..2 {
+        let top = PrismFace::Top.displaced(&s, 1.25, 8.).unwrap();
+        assert_eq!(top.height_m, 3.75);
+        let bottom = PrismFace::Base.displaced(&s, -1., 8.).unwrap();
+        assert_eq!(bottom.limits(8.), (9.75, 11.25));
+        assert!(PrismFace::Top.displaced(&s, -2.5, 8.).is_err());
+        let mesh = s.mesh(8.);
+        for face in &mesh.faces[2..] {
+            let (a, b) = (face[0], face[1]);
+            let side = PrismFace::Side(a, b);
+            let n = side.outward(&s).unwrap();
+            let changed = side.displaced(&s, 0.8, 8.).unwrap();
+            for i in [a, b] {
+                let dot = (0..2)
+                    .map(|j| (changed.profile[i][j] - s.profile[i][j]) * n[j])
+                    .sum::<f64>();
+                assert!((dot - 0.8).abs() < 1e-9);
+            }
+            let back = side.displaced(&changed, -0.8, 8.).unwrap();
+            assert!(
+                back.profile
+                    .iter()
+                    .flatten()
+                    .zip(s.profile.iter().flatten())
+                    .all(|(a, b)| (a - b).abs() < 1e-9)
+            );
+            assert_eq!(changed.properties, s.properties);
+            assert!(side.displaced(&s, -100., 8.).is_err());
+        }
+        s.profile.reverse();
+    }
+}

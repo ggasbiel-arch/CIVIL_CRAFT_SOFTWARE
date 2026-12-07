@@ -100,3 +100,83 @@ impl Extrusion {
         SolidMesh { vertices, faces }
     }
 }
+
+/// A side is identified by its consecutive footprint vertices in outward mesh order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PrismFace {
+    Base,
+    Top,
+    Side(usize, usize),
+}
+
+impl PrismFace {
+    pub fn outward(self, solid: &Extrusion) -> Result<Point3, String> {
+        match self {
+            Self::Base => Ok([0., 0., -1.]),
+            Self::Top => Ok([0., 0., 1.]),
+            Self::Side(a, b) => {
+                let ring = &solid.profile;
+                let n = ring.len();
+                if n < 3 || a >= n || b >= n {
+                    return Err("Face inexistente.".into());
+                }
+                let ccw = side(ring[0], ring[1], ring[2]) > 0.;
+                if (ccw && (a + 1) % n != b) || (!ccw && (b + 1) % n != a) {
+                    return Err("Face lateral inválida.".into());
+                }
+                let dx = ring[b][0] - ring[a][0];
+                let dy = ring[b][1] - ring[a][1];
+                let length = dx.hypot(dy);
+                Ok([dy / length, -dx / length, 0.])
+            }
+        }
+    }
+    pub fn displaced(
+        self,
+        solid: &Extrusion,
+        distance: f64,
+        level_z: f64,
+    ) -> Result<Extrusion, String> {
+        let normal = self.outward(solid)?;
+        let mut result = solid.clone();
+        match self {
+            Self::Top => result.height_m += distance,
+            Self::Base => {
+                result.translation_m[2] -= distance;
+                result.height_m += distance;
+            }
+            Self::Side(a, b) => {
+                let ring = &solid.profile;
+                let n = ring.len();
+                for (i, next) in [(a, b), (b, a)] {
+                    let previous = if (i + 1) % n == next {
+                        (i + n - 1) % n
+                    } else {
+                        (i + 1) % n
+                    };
+                    let along = [
+                        ring[i][0] - ring[previous][0],
+                        ring[i][1] - ring[previous][1],
+                    ];
+                    let span = along[0] * normal[0] + along[1] * normal[1];
+                    if span + distance <= TOLERANCE_M {
+                        return Err("A face atingiu o limite do perfil.".into());
+                    }
+                    result.profile[i] =
+                        std::array::from_fn(|j| ring[i][j] + along[j] * distance / span);
+                }
+                // Also reject an edge that disappears and reappears in reverse orientation.
+                let alignment = (0..2)
+                    .map(|i| {
+                        (result.profile[b][i] - result.profile[a][i]) * (ring[b][i] - ring[a][i])
+                    })
+                    .sum::<f64>();
+                if alignment <= 0. {
+                    return Err("A face atingiu o limite do perfil.".into());
+                }
+            }
+        }
+        result.validate(level_z)?;
+        Ok(result)
+    }
+}

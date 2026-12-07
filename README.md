@@ -96,3 +96,11 @@ A compilação e os testes Rust/Python são realizados pelo GitHub Actions no Wi
 - `AGENTS.md` e `docs/` — arquitetura e roadmap.
 
 Novas ferramentas complexas devem ser implementadas com geometria e comportamento verificáveis, sem ressuscitar previews ou ferramentas fictícias usadas nos primeiros testes.
+
+### Empurrar/Puxar em 3D
+
+Em **Retângulo**, marque dois cantos e escolha **Puxar em 3D**. Clique na face plana, mova o mouse para ver a altura e clique de novo para criar o sólido. Para trabalhar com uma medida exata, digite a distância em metros e pressione **Enter**. Uma medida negativa cria o volume abaixo do pavimento.
+
+Para editar um sólido existente, pressione **P** ou selecione **Empurrar/Puxar**. A face sob o cursor ganha destaque. Uma distância positiva expande o sólido na direção perpendicular à face, e uma distância negativa o reduz. **Esc** cancela a prévia. **Desfazer** e **Refazer** atuam sobre cada edição confirmada. **Perfil numérico** permite editar as coordenadas diretamente.
+
+A edição atua sobre faces inteiras de prismas convexos. Uma redução que eliminaria o volume ou inverteria uma aresta é bloqueada. Recortes internos e furos passantes exigem operações booleanas.
