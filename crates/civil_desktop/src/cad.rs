@@ -1,6 +1,7 @@
 use super::*;
+use crate::pull::{Motion, PullTool, unproject};
 use civil_core::Element;
-use civil_core::geometry::Extrusion;
+use civil_core::geometry::{Extrusion, PrismFace};
 use civil_core::history::SolidHistory;
 
 pub(super) struct Cad {
@@ -11,6 +12,7 @@ pub(super) struct Cad {
     position: [f64; 3],
     pub(super) open: bool,
     wire: bool,
+    pub(super) pull: Option<PullTool>,
 }
 impl Default for Cad {
     fn default() -> Self {
@@ -22,6 +24,7 @@ impl Default for Cad {
             position: [0.; 3],
             open: false,
             wire: false,
+            pull: None,
         }
     }
 }
@@ -216,6 +219,7 @@ impl Cad {
 }
 
 struct Face {
+    face: PrismFace,
     points: Vec<Pos2>,
     depths: Vec<f64>,
     id: String,
@@ -255,21 +259,86 @@ impl Face {
 impl Cad {
     pub(super) fn draw_solids(
         &mut self,
-        project: &Project,
+        project: &mut Project,
         rect: Rect,
         painter: &egui::Painter,
-        click: Option<Pos2>,
+        response: &egui::Response,
+        orbit: bool,
+        status: &mut String,
     ) {
         let camera = &project.workspace.camera;
         let (eye, forward, _, _) = camera.axes();
+        let ctx = painter.ctx();
+        let hover = response.hover_pos().filter(|_| response.hovered());
+        let click = response.clicked_by(PointerButton::Primary) && !orbit;
+        let mut finish = false;
+        let keyboard = !ctx.egui_wants_keyboard_input();
+        let escape = keyboard && ctx.input(|i| i.key_pressed(egui::Key::Escape));
+        if let Some(t) = &mut self.pull {
+            if escape {
+                if t.motion.take().is_none() {
+                    self.pull = None;
+                }
+                *status = "Operação cancelada.".into();
+                ctx.request_repaint();
+            } else if let Some(m) = &mut t.motion {
+                if let Some(p) = hover {
+                    m.read_pointer(camera, rect, p);
+                }
+                if keyboard {
+                    ctx.input(|i| {
+                        for e in &i.events {
+                            match e {
+                                egui::Event::Text(s) | egui::Event::Paste(s)
+                                    if s.chars()
+                                        .all(|c| c.is_ascii_digit() || ",.+-".contains(c))
+                                        && m.typed.len() + s.len() <= 32 =>
+                                {
+                                    m.typed.push_str(s)
+                                }
+                                egui::Event::Key {
+                                    key: egui::Key::Backspace,
+                                    pressed: true,
+                                    ..
+                                } => {
+                                    m.typed.pop();
+                                }
+                                _ => {}
+                            }
+                        }
+                    });
+                }
+                finish = click || (keyboard && ctx.input(|i| i.key_pressed(egui::Key::Enter)));
+            }
+        }
+        let motion = self.pull.as_ref().and_then(|t| t.motion.as_ref());
+        let candidate = motion.map(Motion::candidate);
+        let preview = candidate.as_ref().and_then(|c| c.as_ref().ok());
+        let draft = self.pull.as_ref().and_then(|t| t.draft.as_ref());
         let mut faces = Vec::new();
-        for e in &project.elements {
-            let Element::Extrusion(s) = e else { continue };
+        for original in project
+            .elements
+            .iter()
+            .filter_map(|e| match e {
+                Element::Extrusion(s) => Some(s),
+                _ => None,
+            })
+            .chain(draft)
+        {
+            let s = preview.filter(|s| s.id == original.id).unwrap_or(original);
             let Some(level) = project.levels.iter().find(|l| l.id == s.level_id) else {
                 continue;
             };
             let mesh = s.mesh(level.elevation_m);
             for (i, indices) in mesh.faces.iter().enumerate() {
+                if s.height_m == 0. && i != 1 {
+                    continue;
+                }
+                let face = match i {
+                    0 => PrismFace::Base,
+                    1 => PrismFace::Top,
+                    _ => PrismFace::Side(indices[0], indices[1]),
+                };
                 let mut points = Vec::new();
                 let mut depths = Vec::new();
                 for &k in indices {
@@ -292,7 +361,7 @@ impl Cad {
                     })
                     .sum();
                 // A visible outward loop is counterclockwise on this screen. egui expects clockwise.
-                if area.abs() < 1e-5 || (!self.wire && area > 0.) {
+                if area.abs() < 1e-5 || (!self.wire && s.height_m > 0. && area > 0.) {
                     continue;
                 }
                 if area < 0. {
@@ -312,6 +381,7 @@ impl Cad {
                     (135. + 30. * (dy - 0.4 * dx) / dx.hypot(dy)) as u8
                 };
                 faces.push(Face {
+                    face,
                     points,
                     depths,
                     mean_depth,
@@ -321,20 +391,33 @@ impl Cad {
             }
         }
         faces.sort_by(|a, b| b.mean_depth.total_cmp(&a.mean_depth));
-        if let Some(p) = click {
-            let hit = faces
+        let hit = hover.and_then(|p| {
+            faces
                 .iter()
                 .filter_map(|f| {
                     Some((
                         f.depth_at(p, camera.projection == ProjectionMode::Orthographic)?,
-                        &f.id,
+                        f,
                     ))
                 })
                 .min_by(|a, b| a.0.total_cmp(&b.0))
-                .map(|(_, id)| id.clone());
-            self.select(project, hit);
-        }
+                .filter(|(_, f)| draft.is_none_or(|s| s.id == f.id))
+                .map(|(d, f)| (f.id.clone(), f.face, unproject(camera, rect, p, d)))
+        });
+        let active_face = motion.map(|m| {
+            (
+                &m.source.id,
+                if m.source.height_m == 0. && m.measure().unwrap_or(0.) < 0. {
+                    PrismFace::Base
+                } else {
+                    m.face
+                },
+            )
+        });
         for f in faces {
+            let highlighted = self.pull.is_some()
+                && active_face.or_else(|| hit.as_ref().map(|(id, face, _)| (id, *face)))
+                    == Some((&f.id, f.face));
             let selected = self.selected.as_ref() == Some(&f.id);
             let stroke = Stroke::new(
                 if selected { 2.0 } else { 1.0 },
@@ -344,12 +427,88 @@ impl Cad {
                     Color32::from_gray(75)
                 },
             );
-            let fill = if self.wire {
+            let fill = if highlighted {
+                Color32::from_rgb(71, 181, 171)
+            } else if self.wire {
                 Color32::TRANSPARENT
             } else {
                 Color32::from_rgb(f.shade - 35, f.shade - 5, f.shade)
             };
             painter.add(egui::Shape::convex_polygon(f.points, fill, stroke));
+        }
+        if let Some(m) = motion {
+            let value = if m.typed.is_empty() {
+                format!("{:+.3}", m.distance)
+            } else {
+                m.typed.clone()
+            };
+            let hint = match &candidate {
+                Some(Err(e)) if !m.typed.is_empty() || m.distance.abs() > 1e-6 => e.as_str(),
+                _ => "Clique ou pressione Enter para confirmar · Esc cancela",
+            };
+            painter.text(
+                rect.left_top() + egui::vec2(16., 45.),
+                egui::Align2::LEFT_TOP,
+                format!("Distância   {value} m   ·   {hint}"),
+                egui::FontId::proportional(16.),
+                Color32::WHITE,
+            );
+        }
+        if finish {
+            let Some(result) = candidate else { return };
+            match result {
+                Ok(s) => {
+                    let existing = if draft.is_some() {
+                        None
+                    } else {
+                        Some(s.id.clone())
+                    };
+                    match self.store_profile(
+                        project,
+                        &s.level_id,
+                        s.profile,
+                        s.translation_m,
+                        s.height_m,
+                        existing,
+                    ) {
+                        Ok(msg) => {
+                            *status = msg;
+                            self.pull = Some(PullTool::default());
+                        }
+                        Err(e) => *status = e,
+                    }
+                }
+                Err(e) => *status = e,
+            }
+            ctx.request_repaint();
+        } else if click && !escape && motion.is_none() {
+            if let Some(tool) = &mut self.pull {
+                if let Some((id, face, anchor)) = hit {
+                    // A pending profile must be finished or cancelled before editing a different solid.
+                    let solid = if let Some(d) = &tool.draft {
+                        Some(d).filter(|s| s.id == id)
+                    } else {
+                        project.elements.iter().find_map(|e| match e {
+                            Element::Extrusion(s) if s.id == id => Some(s),
+                            _ => None,
+                        })
+                    };
+                    if let Some(s) = solid
+                        && let Some(level) = project.levels.iter().find(|l| l.id == s.level_id)
+                    {
+                        match Motion::start(s, face, level.elevation_m, anchor) {
+                            Ok(m) => {
+                                tool.motion = Some(m);
+                                *status = "Mova o mouse ou digite a distância em metros.".into();
+                            }
+                            Err(e) => *status = e,
+                        }
+                    }
+                }
+            } else {
+                self.select(project, hit.map(|h| h.0));
+            }
+            ctx.request_repaint();
         }
     }
 }
@@ -415,7 +574,7 @@ pub(super) mod tests {
     fn desktop_create_pick_edit_save_reopen_delete_and_undo() {
         let ctx = egui::Context::default();
         let mut app = StudioApp::default();
-        button(&ctx, &mut app, "Extrusão");
+        button(&ctx, &mut app, "Perfil numérico");
         button(&ctx, &mut app, "Criar sólido");
         assert_eq!(app.project.elements.len(), 1, "{}", app.status);
         let id = app.cad.selected.clone().unwrap();
@@ -438,7 +597,7 @@ pub(super) mod tests {
             .expect("Face superior visível");
         click(&ctx, &mut app, face);
         assert_eq!(app.cad.selected.as_ref(), Some(&id));
-        button(&ctx, &mut app, "Extrusão");
+        button(&ctx, &mut app, "Perfil numérico");
         app.cad.position = [1.25, 0., 2.];
         button(&ctx, &mut app, "Aplicar");
         assert_eq!(
@@ -455,7 +614,7 @@ pub(super) mod tests {
         assert!(!app.cad.history.can_undo());
         app.cad.select(&app.project, Some(id));
         assert_eq!(app.cad.position, [1.25, 0., 2.]);
-        button(&ctx, &mut app, "Extrusão");
+        button(&ctx, &mut app, "Perfil numérico");
         button(&ctx, &mut app, "Excluir");
         assert!(app.project.elements.is_empty());
         button(&ctx, &mut app, "Desfazer");

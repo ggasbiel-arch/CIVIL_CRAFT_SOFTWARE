@@ -1,5 +1,6 @@
 mod cad;
 mod plan;
+mod pull;
 use civil_core::documentation::{self, Sheet, SheetPlacement};
 use civil_core::navigation::{
     Camera, ProjectionMode, PublishFormat, PublishItem, PublishSource, PublisherSet, Schedule,
@@ -240,6 +241,7 @@ impl StudioApp {
             .iter()
             .find(|v| v.id == id)
         {
+            self.cad.pull = None;
             self.active_viewpoint = id.to_owned();
             self.preview_sheet = false;
             self.project.workspace.camera = item.camera.clone();
@@ -1073,6 +1075,12 @@ impl StudioApp {
     }
 
     fn top_bar(&mut self, root: &mut egui::Ui) {
+        if !root.ctx().egui_wants_keyboard_input()
+            && root.input(|i| i.modifiers.is_none() && i.key_pressed(egui::Key::P))
+            && self.cad.pull.is_none()
+        {
+            self.activate_pull();
+        }
         egui::Panel::top("main_menus").show(root, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.strong("CIVIL CRAFT · Projeto 2");
@@ -1108,11 +1116,23 @@ impl StudioApp {
                     }
                 }
                 if ui
-                    .button("Extrusão")
+                    .selectable_label(self.cad.pull.is_some(), "Empurrar/Puxar")
+                    .on_hover_text("P · deslocar uma face em 3D")
+                    .clicked()
+                {
+                    if self.cad.pull.is_some() {
+                        self.cad.pull = None;
+                    } else {
+                        self.activate_pull();
+                    }
+                }
+                if ui
+                    .button("Perfil numérico")
                     .on_hover_text("Criar ou editar um sólido a partir de um perfil convexo")
                     .clicked()
                 {
                     self.rectangle = None;
+                    self.cad.pull = None;
                     self.cad.open = true;
                     if (self.preview_sheet
                         || !self.project.workspace.viewpoints.iter().any(|v| {
@@ -1147,6 +1167,17 @@ impl StudioApp {
                     }
                     return;
                 }
+                if self.cad.pull.is_some() {
+                    for (label, forward, enabled) in [
+                        ("Desfazer", false, self.cad.history.can_undo()),
+                        ("Refazer", true, self.cad.history.can_redo()),
+                    ] {
+                        if ui.add_enabled(enabled, egui::Button::new(label)).clicked() {
+                            self.cad.pull = Some(Default::default());
+                            self.cad.step(&mut self.project, forward);
+                        }
+                    }
+                }
                 ui.label("Câmera");
                 let camera = &mut self.project.workspace.camera;
                 egui::ComboBox::from_id_salt("projection_mode")
@@ -1169,7 +1200,12 @@ impl StudioApp {
                 if ui.button("Enquadrar").clicked() {
                     *camera = Camera::default();
                 }
-                ui.toggle_value(&mut self.orbit_tool, "Orbitar [O]");
+                if ui
+                    .toggle_value(&mut self.orbit_tool, "Orbitar [O]")
+                    .changed()
+                {
+                    self.cad.pull = None;
+                }
             });
         });
     }
@@ -1390,7 +1426,7 @@ impl StudioApp {
         let (rect, response) = ui.allocate_exact_size(size, Sense::click_and_drag());
         let painter = ui.painter().with_clip_rect(rect);
         painter.rect_filled(rect, 0.0, Color32::from_rgb(25, 30, 37));
-        let camera = &self.project.workspace.camera;
+        let camera = self.project.workspace.camera.clone();
         let w = rect.width() as f64;
         let h = rect.height() as f64;
         let to_pos = |xy: [f64; 2]| -> Pos2 {
@@ -1452,12 +1488,14 @@ impl StudioApp {
                         );
                     }
                 }
-                let click = if !self.orbit_tool && response.clicked_by(PointerButton::Primary) {
-                    response.interact_pointer_pos()
-                } else {
-                    None
-                };
-                self.cad.draw_solids(&self.project, rect, &painter, click);
+                self.cad.draw_solids(
+                    &mut self.project,
+                    rect,
+                    &painter,
+                    &response,
+                    self.orbit_tool,
+                    &mut self.status,
+                );
             } else {
                 let drawing = documentation::render_viewpoint(&self.project, active);
                 if let Some((minimum, maximum)) = drawing.bounds() {
@@ -1537,7 +1575,7 @@ impl StudioApp {
                 self.project.workspace.camera.zoom((dy / 140.0) as f64);
             }
         }
-        if !self.orbit_tool {
+        if !self.orbit_tool && self.cad.pull.is_none() {
             if response.drag_started_by(PointerButton::Primary) {
                 self.drag_start = response.interact_pointer_pos();
                 self.drag_end = self.drag_start;
@@ -1599,7 +1637,7 @@ impl StudioApp {
         painter.text(
             rect.left_bottom() - egui::vec2(-15.0, 40.0),
             egui::Align2::LEFT_BOTTOM,
-            "Seleção: esquerdo | Órbita: Shift+meio / direito / O | Pan: meio | Zoom: roda",
+            if self.cad.pull.is_some() {"Empurrar/Puxar · Clique na face · Mova o mouse ou digite uma medida em metros · Esc cancela"} else {"Seleção: esquerdo | Órbita: Shift+meio / direito / O | Pan: meio | Zoom: roda"},
             egui::FontId::proportional(12.0),
             Color32::LIGHT_GRAY,
         );
@@ -1659,10 +1697,22 @@ impl eframe::App for StudioApp {
     fn ui(&mut self, root: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = root.ctx().clone();
         if !ctx.egui_wants_keyboard_input() && ctx.input(|i| i.key_pressed(egui::Key::O)) {
+            self.cad.pull = None;
             self.orbit_tool = !self.orbit_tool;
         }
         self.top_bar(root);
         self.navigator(root);
+        if self.preview_sheet
+            || !self
+                .project
+                .workspace
+                .viewpoints
+                .iter()
+                .any(|v| v.id == self.active_viewpoint && v.kind == ViewpointKind::ThreeD)
+        {
+            self.cad.pull = None;
+        }
+
         if self.preview_sheet
             || self
                 .rectangle

@@ -196,6 +196,27 @@ impl RectangleTool {
         }
         Ok(b)
     }
+    pub(super) fn pull_draft(
+        &self,
+        project: &Project,
+    ) -> Result<civil_core::geometry::Extrusion, String> {
+        let Draft::Review { first, opposite } = self.phase else {
+            return Err("Escolha os dois cantos na planta antes de puxar.".into());
+        };
+        let b = self.end(first, opposite)?;
+        let mut id = String::from("perfil-em-edicao");
+        while project.elements.iter().any(|e| e.id() == id) {
+            id.push('_');
+        }
+        Ok(civil_core::geometry::Extrusion {
+            id,
+            level_id: self.level.clone(),
+            profile: vec![first, [b[0], first[1]], b, [first[0], b[1]]],
+            height_m: 0.,
+            translation_m: [0.; 3],
+            properties: Default::default(),
+        })
+    }
     fn commit(&mut self, project: &mut Project, cad: &mut cad::Cad) -> Result<String, String> {
         let Draft::Review { first, opposite } = self.phase else {
             return Err("Escolha os dois cantos na planta.".into());
@@ -341,6 +362,7 @@ impl StudioApp {
                 )
             });
         self.activate_viewpoint(&view);
+        self.cad.pull = None;
         self.cad.open = false;
         self.orbit_tool = false;
         self.drag_start = None;
@@ -359,6 +381,7 @@ impl StudioApp {
         };
         let mut close = false;
         let mut to_3d = false;
+        let mut new_face = None;
         ui.horizontal_wrapped(|ui| {
             ui.strong(&self.project.workspace.viewpoints[view_index].title);
             ui.separator();
@@ -413,6 +436,16 @@ impl StudioApp {
                     .add(egui::Button::new("Extrudar").fill(Color32::from_rgb(34, 105, 99)))
                     .clicked()
                     || enter;
+                if ui
+                    .button("Puxar em 3D")
+                    .on_hover_text("Abrir a face plana e definir a extrusão com o mouse")
+                    .clicked()
+                {
+                    match tool.pull_draft(&self.project) {
+                        Ok(s) => new_face = Some(s),
+                        Err(e) => tool.error = e,
+                    }
+                }
                 if ui.button("Reposicionar canto").clicked() {
                     tool.width.clear();
                     tool.depth.clear();
@@ -470,6 +503,10 @@ impl StudioApp {
             &self.project.workspace.viewpoints[view_index],
         );
         tool.canvas(ui, &drawing);
+        if let Some(s) = new_face {
+            self.start_pull(Some(s));
+            return true;
+        }
         if close {
             self.rectangle = None;
         }
