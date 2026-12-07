@@ -4,7 +4,10 @@ pub mod documentation;
 pub mod geometry;
 pub mod history;
 pub mod navigation;
+pub mod sketch;
 pub mod technical;
+pub mod wall_section;
+pub mod walls;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
@@ -15,6 +18,10 @@ pub struct Project {
     pub schema_version: u32,
     pub name: String,
     pub levels: Vec<Level>,
+    #[serde(default)]
+    pub buildings: std::collections::BTreeMap<String, f64>,
+    #[serde(default)]
+    pub level_buildings: std::collections::BTreeMap<String, String>,
     pub elements: Vec<Element>,
     #[serde(default)]
     pub information: navigation::ProjectInformation,
@@ -33,12 +40,45 @@ pub struct Level {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Element {
     Wall(Wall),
+    Sketch(sketch::Sketch),
     Slab(Slab),
     Extrusion(geometry::Extrusion),
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
 pub struct Wall {
+    #[serde(default)]
+    pub classification: String,
+    #[serde(default)]
+    pub show_intersected_stories: bool,
+    #[serde(default)]
+    pub join_order: i32,
+    #[serde(default)]
+    pub surface_rgb: Option<[u8; 3]>,
+
+    #[serde(default)]
+    pub section: wall_section::Section,
+    #[serde(default)]
+    pub curve_via: Option<[f64; 2]>,
+    #[serde(default)]
+    pub end_thickness: Option<f64>,
+    #[serde(default)]
+    pub polygon: Vec<[f64; 2]>,
+
+    #[serde(default)]
+    pub layers: Vec<walls::WallLayer>,
+    #[serde(default)]
+    pub axis: walls::ReferenceAxis,
+    #[serde(default)]
+    pub offset_m: f64,
+    #[serde(default)]
+    pub base_offset_m: f64,
+    #[serde(default)]
+    pub top_offset_m: f64,
+    #[serde(default)]
+    pub top_level_id: Option<String>,
+    #[serde(default)]
+    pub openings: Vec<walls::Opening>,
     pub id: String,
     pub level_id: String,
     pub start: [f64; 2],
@@ -59,6 +99,7 @@ impl Element {
     pub fn id(&self) -> &str {
         match self {
             Self::Wall(w) => &w.id,
+            Self::Sketch(s) => &s.id,
             Self::Slab(s) => &s.id,
             Self::Extrusion(s) => &s.id,
         }
@@ -66,6 +107,7 @@ impl Element {
     pub fn level_id(&self) -> &str {
         match self {
             Self::Wall(w) => &w.level_id,
+            Self::Sketch(s) => &s.level_id,
             Self::Slab(s) => &s.level_id,
             Self::Extrusion(s) => &s.level_id,
         }
@@ -74,7 +116,10 @@ impl Element {
 
 impl Wall {
     pub fn length_m(&self) -> f64 {
-        (self.end[0] - self.start[0]).hypot(self.end[1] - self.start[1])
+        self.circle().map_or_else(
+            || crate::sketch::distance(self.start, self.end),
+            |(_, r, _, sweep)| r * sweep.abs(),
+        )
     }
 }
 
@@ -104,6 +149,8 @@ impl Default for Project {
                 name: "Térreo".into(),
                 elevation_m: 0.0,
             }],
+            buildings: Default::default(),
+            level_buildings: Default::default(),
             elements: vec![],
             information: navigation::ProjectInformation::default(),
             workspace: navigation::Workspace::new_project(&[Level {
@@ -138,6 +185,17 @@ impl Project {
         if self.levels.is_empty() {
             return Err("Projeto sem pavimentos".into());
         }
+        if self
+            .buildings
+            .iter()
+            .any(|(n, z)| n.trim().is_empty() || !z.is_finite())
+            || self
+                .level_buildings
+                .iter()
+                .any(|(l, b)| !ids.contains(l.as_str()) || !self.buildings.contains_key(b))
+        {
+            return Err("Referência de edificação inválida.".into());
+        }
         ids.clear();
         for element in &self.elements {
             if !ids.insert(element.id()) {
@@ -149,7 +207,12 @@ impl Project {
                 .find(|level| level.id == element.level_id())
                 .ok_or_else(|| format!("Pavimento não encontrado: {}", element.level_id()))?;
             match element {
-                Element::Wall(w) => validate_wall(w)?,
+                Element::Wall(w) => {
+                    validate_wall(w)?;
+                    w.validate_openings(self.wall_height(w)?)?;
+                    w.validate_section(self.wall_height(w)?)?;
+                }
+                Element::Sketch(s) => s.validate()?,
                 Element::Slab(s) => validate_slab(s)?,
                 Element::Extrusion(s) => s.validate(level.elevation_m)?,
             }
@@ -163,7 +226,36 @@ fn valid_xy(point: [f64; 2]) -> bool {
     point.iter().all(|coord| coord.is_finite())
 }
 fn validate_wall(wall: &Wall) -> Result<(), String> {
-    if wall.id.trim().is_empty()
+    wall.validate_layers()?;
+    if wall.curve_via.is_some() && wall.circle().is_none() {
+        return Err("Arco de parede inválido.".into());
+    }
+    if !wall.polygon.is_empty() {
+        crate::sketch::triangles(&wall.polygon)?;
+        if !wall.openings.is_empty()
+            || !wall.layers.is_empty()
+            || wall.curve_via.is_some()
+            || wall.end_thickness.is_some()
+        {
+            return Err("Parede poligonal requer estrutura simples e contorno livre.".into());
+        }
+    }
+    if wall
+        .end_thickness
+        .is_some_and(|v| !v.is_finite() || v <= 1e-7)
+    {
+        return Err("Espessura final inválida.".into());
+    }
+    if let Some((_, r, _, _)) = wall.circle()
+        && r <= wall.offset_m.abs() + wall.thickness_m.max(wall.end_thickness.unwrap_or(0.))
+    {
+        return Err("Raio insuficiente para a espessura e deslocamento.".into());
+    }
+
+    if [wall.offset_m, wall.base_offset_m, wall.top_offset_m]
+        .iter()
+        .any(|v| !v.is_finite())
+        || wall.id.trim().is_empty()
         || !valid_xy(wall.start)
         || !valid_xy(wall.end)
         || !wall.thickness_m.is_finite()

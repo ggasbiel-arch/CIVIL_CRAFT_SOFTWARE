@@ -283,6 +283,7 @@ pub struct SavedView {
 pub enum ScheduleKind {
     Levels,
     Elements,
+    Walls,
     Views,
 }
 impl ScheduleKind {
@@ -290,6 +291,7 @@ impl ScheduleKind {
         match self {
             Self::Levels => "Pavimentos",
             Self::Elements => "Elementos",
+            Self::Walls => "Quantitativos de paredes",
             Self::Views => "Vistas",
         }
     }
@@ -331,6 +333,8 @@ pub struct PublisherSet {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Workspace {
+    pub folders: std::collections::BTreeMap<String, String>,
+    pub linked_folders: Vec<(ViewpointKind, String)>,
     pub camera: Camera,
     pub viewpoints: Vec<Viewpoint>,
     pub saved_views: Vec<SavedView>,
@@ -343,6 +347,8 @@ pub struct Workspace {
 impl Default for Workspace {
     fn default() -> Self {
         Self {
+            folders: Default::default(),
+            linked_folders: vec![],
             camera: Camera::default(),
             viewpoints: vec![],
             saved_views: vec![],
@@ -384,6 +390,8 @@ impl Workspace {
             camera.yaw_deg = 0.0;
             camera.pitch_deg = -85.0; // approximately top-down; exact plan renderer follows later
         }
+        let linked_title = title.clone();
+        let linked_camera = camera.clone();
         self.viewpoints.push(Viewpoint {
             id: id.clone(),
             title,
@@ -392,7 +400,37 @@ impl Workspace {
             camera,
             marker: [0.0, 0.0, 0.0],
         });
+        for (_, path) in self
+            .linked_folders
+            .clone()
+            .into_iter()
+            .filter(|(k, _)| *k == kind)
+        {
+            if let Ok(saved) = self.save_view(&id, linked_title.clone(), linked_camera.clone()) {
+                self.folders.insert(saved, path);
+            }
+        }
         id
+    }
+    pub fn link_folder(&mut self, kind: ViewpointKind, path: &str) -> Result<(), String> {
+        if path.is_empty()
+            || path.split('/').count() > 12
+            || self.linked_folders.iter().any(|(_, p)| p == path)
+        {
+            return Err("Escolha uma pasta válida ainda não vinculada.".into());
+        }
+        let points = self
+            .viewpoints
+            .iter()
+            .filter(|v| v.kind == kind)
+            .cloned()
+            .collect::<Vec<_>>();
+        for v in points {
+            let id = self.save_view(&v.id, v.title, v.camera)?;
+            self.folders.insert(id, path.into());
+        }
+        self.linked_folders.push((kind, path.into()));
+        Ok(())
     }
     pub fn save_view(
         &mut self,
@@ -417,6 +455,13 @@ impl Workspace {
         Ok(id)
     }
     pub fn validate(&self, levels: &[Level]) -> Result<(), String> {
+        if self.folders.iter().any(|(id, path)| {
+            path.split('/').count() > 12
+                || !(self.saved_views.iter().any(|v| &v.id == id)
+                    || self.sheets.iter().any(|s| &s.id == id))
+        }) {
+            return Err("Pasta possui um vínculo inválido.".into());
+        }
         self.camera.validate()?;
         let mut ids = HashSet::new();
         for v in &self.viewpoints {

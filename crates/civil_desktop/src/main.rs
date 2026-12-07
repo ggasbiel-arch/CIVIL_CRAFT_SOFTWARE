@@ -1,6 +1,9 @@
+mod author;
 mod cad;
+mod organizer;
 mod plan;
 mod pull;
+mod wall_editor;
 use civil_core::documentation::{self, Sheet, SheetPlacement};
 use civil_core::navigation::{
     Camera, ProjectionMode, PublishFormat, PublishItem, PublishSource, PublisherSet, Schedule,
@@ -17,11 +20,21 @@ use std::path::PathBuf;
 enum NavigatorTab {
     ProjectMap,
     SavedViews,
+    Layouts,
     Publisher,
 }
 
 struct StudioApp {
     cad: cad::Cad,
+    author: Option<author::Author>,
+    wall_editor: Option<civil_core::Wall>,
+    building: String,
+    building_name: String,
+    building_origin: f64,
+    nav_query: String,
+    organizer: bool,
+    org_point: String,
+    folder_path: String,
     rectangle: Option<plan::RectangleTool>,
     project: Project,
     file_path: String,
@@ -66,6 +79,15 @@ impl Default for StudioApp {
         Self {
             project,
             cad: Default::default(),
+            author: None,
+            wall_editor: None,
+            building: String::new(),
+            building_name: String::new(),
+            building_origin: 0.,
+            nav_query: String::new(),
+            organizer: false,
+            org_point: String::new(),
+            folder_path: String::new(),
             rectangle: None,
             file_path: "meu_projeto.bim.json".into(),
             status: "Projeto novo. Use Arquivo > Informações do projeto para cadastrar os dados."
@@ -123,6 +145,13 @@ impl StudioApp {
         self.selected_schedule.clear();
         self.selected_sheet.clear();
         self.preview_sheet = false;
+        self.author = None;
+        self.wall_editor = None;
+        self.building.clear();
+        self.nav_query.clear();
+        self.organizer = false;
+        self.org_point.clear();
+        self.folder_path.clear();
         self.cad = Default::default();
         self.rectangle = None;
         self.project = project;
@@ -179,10 +208,21 @@ impl StudioApp {
             }
             num += 1;
         };
+        let base = self
+            .project
+            .buildings
+            .get(&self.building)
+            .copied()
+            .unwrap_or(0.);
+        if !self.building.is_empty() {
+            self.project
+                .level_buildings
+                .insert(id.clone(), self.building.clone());
+        }
         self.project.levels.push(Level {
             id: id.clone(),
             name: name.to_owned(),
-            elevation_m: self.story_elevation,
+            elevation_m: self.story_elevation + base,
         });
         self.project.workspace.new_viewpoint(
             format!("Planta — {name}"),
@@ -242,6 +282,7 @@ impl StudioApp {
             .find(|v| v.id == id)
         {
             self.cad.pull = None;
+            self.author = None;
             self.active_viewpoint = id.to_owned();
             self.preview_sheet = false;
             self.project.workspace.camera = item.camera.clone();
@@ -282,6 +323,18 @@ impl StudioApp {
             .iter()
             .find(|v| v.id == id)
         {
+            self.author = None;
+            self.cad.pull = None;
+            if let Some(level) = self
+                .project
+                .workspace
+                .viewpoints
+                .iter()
+                .find(|v| v.id == view.viewpoint_id)
+                .and_then(|v| v.level_id.clone())
+            {
+                self.active_level = level;
+            }
             self.project.workspace.camera = view.camera.clone();
             self.active_viewpoint = view.viewpoint_id.clone();
             self.selected_view = id.into();
@@ -579,24 +632,45 @@ impl StudioApp {
         egui::CollapsingHeader::new("Pavimentos")
             .default_open(true)
             .show(ui, |ui| {
-                let levels: Vec<_> = self
+                let levels = self
                     .project
                     .levels
                     .iter()
-                    .map(|l| (l.id.clone(), l.name.clone(), l.elevation_m))
-                    .collect();
-                for (id, name, elevation) in levels {
-                    if ui
-                        .selectable_label(
-                            self.active_level == id,
-                            format!("{name}  ({elevation:.2} m)"),
+                    .map(|l| {
+                        let building = self.project.level_buildings.get(&l.id);
+                        let base = building
+                            .and_then(|name| self.project.buildings.get(name))
+                            .copied()
+                            .unwrap_or(0.);
+                        (
+                            l.id.clone(),
+                            format!("{} ({:.2} m)", l.name, l.elevation_m - base),
                         )
-                        .clicked()
+                    })
+                    .collect();
+                let mut groups = self.project.level_buildings.clone();
+                for l in &self.project.levels {
+                    groups
+                        .entry(l.id.clone())
+                        .or_insert_with(|| "Níveis globais".into());
+                }
+                if let Some(id) = organizer::tree(ui, levels, &groups, &self.active_level) {
+                    self.active_level = id.clone();
+                    if let Some(view) = self
+                        .project
+                        .workspace
+                        .viewpoints
+                        .iter()
+                        .find(|v| {
+                            v.kind == ViewpointKind::FloorPlan && v.level_id.as_ref() == Some(&id)
+                        })
+                        .map(|v| v.id.clone())
                     {
-                        self.active_level = id;
+                        self.activate_viewpoint(&view);
                     }
                 }
                 ui.separator();
+                self.building_controls(ui);
                 ui.label("Novo pavimento");
                 ui.text_edit_singleline(&mut self.story_name);
                 ui.horizontal(|ui| {
@@ -702,13 +776,13 @@ impl StudioApp {
                     .iter()
                     .map(|v| (v.id.clone(), v.title.clone()))
                     .collect();
-                for (id, title) in views {
-                    if ui
-                        .selectable_label(self.selected_view == id, title)
-                        .clicked()
-                    {
-                        self.activate_saved_view(&id);
-                    }
+                if let Some(id) = organizer::tree(
+                    ui,
+                    views,
+                    &self.project.workspace.folders,
+                    &self.selected_view,
+                ) {
+                    self.activate_saved_view(&id);
                 }
             });
         if let Some(view) = self
@@ -815,6 +889,7 @@ impl StudioApp {
                         for kind in [
                             ScheduleKind::Levels,
                             ScheduleKind::Elements,
+                            ScheduleKind::Walls,
                             ScheduleKind::Views,
                         ] {
                             ui.selectable_value(&mut self.schedule_kind, kind, kind.label());
@@ -837,7 +912,6 @@ impl StudioApp {
                 ui.small(line);
             }
         }
-        self.sheet_map(ui);
     }
 
     fn sheet_map(&mut self, ui: &mut egui::Ui) {
@@ -858,14 +932,17 @@ impl StudioApp {
                     .iter()
                     .map(|s| (s.id.clone(), s.number.clone(), s.title.clone()))
                     .collect();
-                for (id, number, title) in sheets {
-                    if ui
-                        .selectable_label(self.selected_sheet == id, format!("{number} · {title}"))
-                        .clicked()
-                    {
-                        self.selected_sheet = id;
-                        self.preview_sheet = true;
-                    }
+                if let Some(id) = organizer::tree(
+                    ui,
+                    sheets
+                        .into_iter()
+                        .map(|(id, n, t)| (id, format!("{n} · {t}")))
+                        .collect(),
+                    &self.project.workspace.folders,
+                    &self.selected_sheet,
+                ) {
+                    self.selected_sheet = id;
+                    self.preview_sheet = true;
                 }
                 if !self.selected_sheet.is_empty() {
                     if let Some(sheet) = self
@@ -1042,7 +1119,7 @@ impl StudioApp {
                     egui::CollapsingHeader::new("02 · Mapa do projeto").show(ui,|ui|{
                         ui.label("Na aba Projeto crie níveis, cotas de pavimento, plantas, cortes, elevações e vistas 3D.");
                         ui.label("Em cortes e elevações, configure a posição X/Y e a orientação no Mapa do Projeto.");
-                        ui.small("A geometria documental atual deriva de elementos prismáticos já armazenados.");
+                        ui.small("Plantas, elevações e cortes são derivados dos elementos do modelo.");
                     });
                     egui::CollapsingHeader::new("03 · Vistas salvas e estilos gráficos")
                         .show(ui,|ui|{
@@ -1069,7 +1146,7 @@ impl StudioApp {
                     ui.strong("Limitações desta etapa");
                     ui.label("Sem kernel CAD B-Rep, sem linework exato para geometria complexa, sem padrão ABNT completo.");
                     ui.label("A ocultação de linhas é aproximada para sólidos prismáticos; não é compatível com desenhos executivos.");
-                    ui.label("Nenhuma ferramenta provisória de parede, janela ou piso foi restaurada.");
+                    ui.label("Use Desenhar para linhas, arcos e faces. Parede abre a modelagem por pavimento.");
                 });
             });
     }
@@ -1105,6 +1182,16 @@ impl StudioApp {
                     }
                 });
                 if ui
+                    .selectable_label(self.author.is_some(), "Desenhar")
+                    .on_hover_text("Linhas, arcos, faces, retângulos e paredes")
+                    .clicked()
+                {
+                    self.begin_author(author::Mode::Line);
+                }
+                if ui.button("Parede").clicked() {
+                    self.begin_author(author::Mode::Wall);
+                }
+                if ui
                     .selectable_label(self.rectangle.is_some(), "Retângulo")
                     .on_hover_text("Desenhar um retângulo na planta do pavimento ativo")
                     .clicked()
@@ -1133,6 +1220,7 @@ impl StudioApp {
                 {
                     self.rectangle = None;
                     self.cad.pull = None;
+                    self.author = None;
                     self.cad.open = true;
                     if (self.preview_sheet
                         || !self.project.workspace.viewpoints.iter().any(|v| {
@@ -1219,12 +1307,19 @@ impl StudioApp {
                 ui.horizontal_wrapped(|ui| {
                     ui.selectable_value(&mut self.tab, NavigatorTab::ProjectMap, "Projeto");
                     ui.selectable_value(&mut self.tab, NavigatorTab::SavedViews, "Vistas/Tabelas");
+                    ui.selectable_value(&mut self.tab, NavigatorTab::Layouts, "Pranchas");
                     ui.selectable_value(&mut self.tab, NavigatorTab::Publisher, "Publicador");
                 });
+                if ui.button("Organizar documentação").clicked() {
+                    self.organizer = true;
+                    self.org_point = self.active_viewpoint.clone();
+                }
+                self.search_navigator(ui);
                 ui.separator();
                 egui::ScrollArea::vertical()
                     .id_salt("navigator-scroll")
                     .show(ui, |ui| match self.tab {
+                        NavigatorTab::Layouts => self.sheet_map(ui),
                         NavigatorTab::ProjectMap => self.project_map(ui),
                         NavigatorTab::SavedViews => self.saved_views_map(ui),
                         NavigatorTab::Publisher => self.publisher_map(ui),
@@ -1240,7 +1335,7 @@ impl StudioApp {
             .iter()
             .find(|s| s.id == self.selected_sheet)
         else {
-            ui.label("Selecione uma prancha no mapa Vistas/Tabelas");
+            ui.label("Selecione uma prancha no mapa Pranchas");
             return;
         };
         ui.heading(format!("Prancha {} — {}", sheet.number, sheet.title));
@@ -1419,6 +1514,9 @@ impl StudioApp {
     }
 
     fn draw_viewport(&mut self, ui: &mut egui::Ui) {
+        if self.draw_author(ui) {
+            return;
+        }
         if self.draw_rectangle_tool(ui) {
             return;
         }
@@ -1665,6 +1763,11 @@ fn schedule_csv(project: &Project, kind: ScheduleKind) -> String {
             out.push_str("id;tipo;pavimento\n");
             for element in &project.elements {
                 let kind = match element {
+                    civil_core::Element::Sketch(s) => match s.kind {
+                        civil_core::sketch::Kind::Line => "linha",
+                        civil_core::sketch::Kind::Arc => "arco",
+                        civil_core::sketch::Kind::Face => "face",
+                    },
                     civil_core::Element::Wall(_) => "wall",
                     civil_core::Element::Slab(_) => "slab",
                     civil_core::Element::Extrusion(_) => "extrusion",
@@ -1675,6 +1778,26 @@ fn schedule_csv(project: &Project, kind: ScheduleKind) -> String {
                     csv_cell(kind),
                     csv_cell(element.level_id())
                 ));
+            }
+        }
+        ScheduleKind::Walls => {
+            out.push_str("id;classificação;pavimento;comprimento_eixo_m;altura_m;espessura_inicial_m;espessura_final_m;aberturas;volume_modelado_m3\n");
+            for e in &project.elements {
+                if let civil_core::Element::Wall(w) = e {
+                    let h = project.wall_height(w).unwrap_or(w.height_m);
+                    out.push_str(&format!(
+                        "{};{};{};{:.4};{:.4};{:.4};{:.4};{};{:.6}\n",
+                        csv_cell(&w.id),
+                        csv_cell(&w.classification),
+                        csv_cell(&w.level_id),
+                        w.length_m(),
+                        h,
+                        w.thickness_m,
+                        w.end_thickness.unwrap_or(w.thickness_m),
+                        w.openings.len(),
+                        w.volume_m3(h)
+                    ));
+                }
             }
         }
         ScheduleKind::Views => {
@@ -1739,6 +1862,8 @@ impl eframe::App for StudioApp {
                 self.draw_viewport(ui)
             }
         });
+        self.organizer_window(&ctx);
+        self.wall_editor_window(&ctx);
         self.project_info_window(&ctx);
         self.help_window(&ctx);
         self.cad.panel(

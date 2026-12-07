@@ -78,6 +78,13 @@ def validate_project(project: dict) -> None:
         if not isinstance(level.get("elevation_m"), (int, float)) or not math.isfinite(level["elevation_m"]):
             raise ValueError("Cota de pavimento inválida")
         ids.add(lid)
+    buildings = project.get("buildings", {})
+    scopes = project.get("level_buildings", {})
+    if not isinstance(buildings, dict) or not isinstance(scopes, dict) or any(
+        not name.strip() or not isinstance(z, (float, int)) or not math.isfinite(z)
+        for name, z in buildings.items()
+    ) or any(level not in ids or building not in buildings for level, building in scopes.items()):
+        raise ValueError("Referência de edificação inválida")
     level_ids = ids.copy()
     ids.clear()
     for element in elements:
@@ -86,6 +93,23 @@ def validate_project(project: dict) -> None:
             raise ValueError("Elemento com ID duplicado ou pavimento inválido")
         ids.add(eid)
         kind = element.get("type")
+        if kind == "sketch":
+            points = element.get("points", [])
+            form = element.get("kind")
+            depth = element.get("depth", 0)
+            if (element.get("plane") not in ("XY", "XZ", "YZ") or not isinstance(points, list)
+                    or not all(valid_point(p) for p in points)
+                    or not isinstance(depth, (int, float)) or not math.isfinite(depth)
+                    or not isinstance(element.get("offset"), (int, float)) or not math.isfinite(element["offset"])
+                    or form not in ("Line", "Arc", "Face") or (form != "Face" and depth != 0)):
+                raise ValueError("Desenho inválido")
+            if form == "Line" and (len(points) != 2 or math.dist(*points) <= 1e-7):
+                raise ValueError("Linha inválida")
+            if form == "Arc" and (len(points) != 3 or polygon_area(points) < 1e-12):
+                raise ValueError("Arco inválido")
+            if form == "Face" and (not 3 <= len(points) <= 512 or polygon_area(points) < 1e-10):
+                raise ValueError("Face inválida")
+            continue
         if kind == "extrusion":
             if not eid.strip():
                 raise ValueError("ID de extrusão vazio")
