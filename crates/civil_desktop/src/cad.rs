@@ -36,7 +36,12 @@ impl Cad {
         })
     }
     pub(super) fn select(&mut self, project: &Project, id: Option<String>) {
-        self.selected = id;
+        self.selected = id.filter(|id| {
+            project
+                .elements
+                .iter()
+                .any(|e| matches!(e,Element::Extrusion(s) if &s.id==id))
+        });
         if let Some(s) = self.solid(project) {
             self.position = s.translation_m;
             self.height = s.height_m;
@@ -312,10 +317,25 @@ impl Cad {
             }
         }
         let motion = self.pull.as_ref().and_then(|t| t.motion.as_ref());
-        let candidate = motion.map(Motion::candidate);
+        let moved = motion.and_then(|m| m.sketch.as_ref().map(|s| m.moved_face(s)));
+        let candidate = motion.filter(|m| m.sketch.is_none()).map(Motion::candidate);
         let preview = candidate.as_ref().and_then(|c| c.as_ref().ok());
         let draft = self.pull.as_ref().and_then(|t| t.draft.as_ref());
         let mut faces = Vec::new();
+        let wall_parts = project
+            .elements
+            .iter()
+            .filter_map(|e| {
+                if let Element::Wall(w) = e
+                    && matches!(w.section, civil_core::wall_section::Section::Vertical)
+                {
+                    Some(w.parts(project.wall_height(w).unwrap_or(w.height_m)))
+                } else {
+                    None
+                }
+            })
+            .flatten()
+            .collect::<Vec<_>>();
         for original in project
             .elements
             .iter()
@@ -323,6 +343,7 @@ impl Cad {
                 Element::Extrusion(s) => Some(s),
                 _ => None,
             })
+            .chain(wall_parts.iter())
             .chain(draft)
         {
             let s = preview.filter(|s| s.id == original.id).unwrap_or(original);
@@ -390,6 +411,64 @@ impl Cad {
                 });
             }
         }
+        for e in &project.elements {
+            let z = project.level_elevation(e.level_id());
+            let surfaces = match e {
+                Element::Sketch(original) => moved
+                    .as_ref()
+                    .and_then(|r| r.as_ref().ok())
+                    .filter(|s| s.id == original.id)
+                    .unwrap_or(original)
+                    .surfaces(z),
+                Element::Wall(w)
+                    if !matches!(w.section, civil_core::wall_section::Section::Vertical) =>
+                {
+                    w.surfaces(project.wall_height(w).unwrap_or(w.height_m), z)
+                        .into_iter()
+                        .map(|p| (PrismFace::Top, p))
+                        .collect()
+                }
+                _ => continue,
+            };
+            for (face, world) in surfaces {
+                let mut points = vec![];
+                let mut depths = vec![];
+                for p in &world {
+                    let Some([x, y]) =
+                        camera.project(*p, rect.width().into(), rect.height().into())
+                    else {
+                        break;
+                    };
+                    points.push(rect.min + egui::vec2(x as f32, y as f32));
+                    depths.push((0..3).map(|i| (p[i] - eye[i]) * forward[i]).sum::<f64>());
+                }
+                if points.len() != world.len() {
+                    continue;
+                }
+                let a = points[1] - points[0];
+                let b = points[2] - points[0];
+                let area = a.x * b.y - a.y * b.x;
+                if area.abs() < 1e-5 {
+                    continue;
+                }
+                if area < 0. {
+                    points.reverse();
+                    depths.reverse();
+                }
+                faces.push(Face {
+                    id: e.id().to_owned(),
+                    face,
+                    shade: if matches!(face, PrismFace::Side(..)) {
+                        141
+                    } else {
+                        178
+                    },
+                    mean_depth: depths.iter().sum::<f64>() / depths.len() as f64,
+                    points,
+                    depths,
+                });
+            }
+        }
         faces.sort_by(|a, b| b.mean_depth.total_cmp(&a.mean_depth));
         let hit = hover.and_then(|p| {
             faces
@@ -414,6 +493,14 @@ impl Cad {
                 },
             )
         });
+        let wall_colors: std::collections::HashMap<_, _> = project
+            .elements
+            .iter()
+            .filter_map(|e| match e {
+                Element::Wall(w) => w.surface_rgb.map(|rgb| (w.id.as_str(), rgb)),
+                _ => None,
+            })
+            .collect();
         for f in faces {
             let highlighted = self.pull.is_some()
                 && active_face.or_else(|| hit.as_ref().map(|(id, face, _)| (id, *face)))
@@ -432,7 +519,13 @@ impl Cad {
             } else if self.wire {
                 Color32::TRANSPARENT
             } else {
-                Color32::from_rgb(f.shade - 35, f.shade - 5, f.shade)
+                if let Some(rgb) = wall_colors.get(f.id.as_str()) {
+                    let [r, g, b] =
+                        rgb.map(|c| (u16::from(c) * u16::from(f.shade) / 185).min(255) as u8);
+                    Color32::from_rgb(r, g, b)
+                } else {
+                    Color32::from_rgb(f.shade - 35, f.shade - 5, f.shade)
+                }
             };
             painter.add(egui::Shape::convex_polygon(f.points, fill, stroke));
         }
@@ -454,7 +547,40 @@ impl Cad {
                 Color32::WHITE,
             );
         }
-        if finish {
+        if finish && let Some(result) = moved {
+            match result {
+                Ok(s) => {
+                    let id = s.id.clone();
+                    let element = if s.plane == civil_core::sketch::Plane::XY {
+                        let prism = Extrusion {
+                            id: id.clone(),
+                            profile: s.points.clone(),
+                            level_id: s.level_id.clone(),
+                            translation_m: [0., 0., s.offset + s.depth.min(0.)],
+                            height_m: s.depth.abs(),
+                            properties: Default::default(),
+                        };
+                        if prism.validate(project.level_elevation(&s.level_id)).is_ok() {
+                            Element::Extrusion(prism)
+                        } else {
+                            Element::Sketch(s)
+                        }
+                    } else {
+                        Element::Sketch(s)
+                    };
+                    match self.history.edit_element(project, Some(&id), Some(element)) {
+                        Ok(()) => {
+                            self.select(project, Some(id));
+                            self.pull = Some(Default::default());
+                            *status = "Extrusão da face confirmada.".into();
+                        }
+                        Err(e) => *status = e,
+                    }
+                }
+                Err(e) => *status = e,
+            }
+            ctx.request_repaint();
+        } else if finish {
             let Some(result) = candidate else { return };
             match result {
                 Ok(s) => {
@@ -485,6 +611,28 @@ impl Cad {
             if let Some(tool) = &mut self.pull {
                 if let Some((id, face, anchor)) = hit {
                     // A pending profile must be finished or cancelled before editing a different solid.
+                    if tool.draft.is_none()
+                        && let Some(s) = project.elements.iter().find_map(|e| match e {
+                            Element::Sketch(s) if s.id == id => Some(s),
+                            _ => None,
+                        })
+                    {
+                        if matches!(face, PrismFace::Side(..)) {
+                            *status = "Selecione uma das duas faces do perfil.".into();
+                            return;
+                        }
+                        if let Ok(m) = Motion::start_face(
+                            s,
+                            face,
+                            project.level_elevation(&s.level_id),
+                            anchor,
+                        ) {
+                            tool.motion = Some(m);
+                            *status = "Mova o mouse ou digite a distância.".into();
+                        }
+                        ctx.request_repaint();
+                        return;
+                    }
                     let solid = if let Some(d) = &tool.draft {
                         Some(d).filter(|s| s.id == id)
                     } else {

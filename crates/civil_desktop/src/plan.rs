@@ -12,25 +12,25 @@ enum Draft {
     Review { first: Point2, opposite: Point2 },
 }
 #[derive(Clone, Copy)]
-struct PlanView {
-    center: Point2,
-    scale: f64,
+pub(super) struct PlanView {
+    pub(super) center: Point2,
+    pub(super) scale: f64,
 }
 impl PlanView {
-    fn screen(self, r: Rect, p: Point2) -> Pos2 {
+    pub(super) fn screen(self, r: Rect, p: Point2) -> Pos2 {
         r.center()
             + egui::vec2(
                 ((p[0] - self.center[0]) * self.scale) as f32,
                 ((self.center[1] - p[1]) * self.scale) as f32,
             )
     }
-    fn world(self, r: Rect, p: Pos2) -> Point2 {
+    pub(super) fn world(self, r: Rect, p: Pos2) -> Point2 {
         [
             self.center[0] + f64::from(p.x - r.center().x) / self.scale,
             self.center[1] - f64::from(p.y - r.center().y) / self.scale,
         ]
     }
-    fn fit(&mut self, r: Rect, drawing: &VectorDrawing) {
+    pub(super) fn fit(&mut self, r: Rect, drawing: &VectorDrawing) {
         if let Some((lo, hi)) = drawing.bounds() {
             self.center = [lo[0] * 0.5 + hi[0] * 0.5, lo[1] * 0.5 + hi[1] * 0.5];
             self.scale = (f64::from(r.width()) / (hi[0] - lo[0]).max(1.))
@@ -42,7 +42,7 @@ impl PlanView {
             self.scale = (f64::from(r.height()) / 12.).clamp(1., 120.);
         }
     }
-    fn zoom(&mut self, r: Rect, pos: Pos2, scroll: f32) {
+    pub(super) fn zoom(&mut self, r: Rect, pos: Pos2, scroll: f32) {
         let fixed = self.world(r, pos);
         self.scale =
             (self.scale * (f64::from(scroll) * 0.003).clamp(-2., 2.).exp()).clamp(0.00001, 100000.);
@@ -51,7 +51,7 @@ impl PlanView {
             self.center[i] += fixed[i] - moved[i];
         }
     }
-    fn grid(self, r: Rect, painter: &egui::Painter) {
+    pub(super) fn grid(self, r: Rect, painter: &egui::Painter) {
         let target = 55. / self.scale;
         let base = 10f64.powf(target.log10().floor());
         let step = [1., 2., 5., 10.]

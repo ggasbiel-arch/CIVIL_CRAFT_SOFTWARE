@@ -70,26 +70,10 @@ fn base_z(project: &Project, level_id: &str) -> f64 {
         .unwrap_or(0.0)
 }
 
-fn footprint_wall(start: Point2, end: Point2, thickness: f64) -> Vec<Point2> {
-    let len = (end[0] - start[0]).hypot(end[1] - start[1]);
-    if len <= 1e-8 {
-        return Vec::new();
-    }
-    let normal = [
-        -(end[1] - start[1]) * thickness * 0.5 / len,
-        (end[0] - start[0]) * thickness * 0.5 / len,
-    ];
-    vec![
-        [start[0] + normal[0], start[1] + normal[1]],
-        [end[0] + normal[0], end[1] + normal[1]],
-        [end[0] - normal[0], end[1] - normal[1]],
-        [start[0] - normal[0], start[1] - normal[1]],
-    ]
-}
-
 pub(crate) fn outline(element: &Element) -> Vec<Point2> {
     match element {
-        Element::Wall(w) => footprint_wall(w.start, w.end, w.thickness_m),
+        Element::Wall(w) => w.strip(0., w.thickness_m, 0., w.length_m()).to_vec(),
+        Element::Sketch(_) => vec![],
         Element::Slab(s) => s.polygon.clone(),
         Element::Extrusion(s) => s.outline(),
     }
@@ -98,7 +82,11 @@ pub(crate) fn outline(element: &Element) -> Vec<Point2> {
 fn vertical_limits(project: &Project, element: &Element) -> (f64, f64) {
     let z = base_z(project, element.level_id());
     match element {
-        Element::Wall(w) => (z, z + w.height_m),
+        Element::Wall(w) => (
+            z + w.base_offset_m,
+            z + w.base_offset_m + project.wall_height(w).unwrap_or(w.height_m),
+        ),
+        Element::Sketch(_) => (z, z),
         Element::Slab(s) => (z - s.thickness_m, z),
         Element::Extrusion(s) => s.limits(z),
     }
@@ -114,13 +102,50 @@ pub fn legacy_wireframe(project: &Project) -> Vec<ModelEdge> {
         project
             .elements
             .iter()
-            .filter(|e| !matches!(e, Element::Extrusion(_))),
+            .filter(|e| matches!(e, Element::Slab(_) | Element::Sketch(_))),
     )
 }
 
 fn wireframe<'a>(project: &Project, elements: impl Iterator<Item = &'a Element>) -> Vec<ModelEdge> {
     let mut out = Vec::new();
     for element in elements {
+        if let Element::Sketch(s) = element {
+            let z = project.level_elevation(&s.level_id);
+            for [start, end] in s.edges(z) {
+                out.push(ModelEdge {
+                    start,
+                    end,
+                    element_id: s.id.clone(),
+                });
+            }
+            continue;
+        }
+        if let Element::Wall(w) = element
+            && !matches!(w.section, crate::wall_section::Section::Vertical)
+        {
+            for poly in w.surfaces(
+                project.wall_height(w).unwrap_or(w.height_m),
+                project.level_elevation(&w.level_id),
+            ) {
+                for i in 0..poly.len() {
+                    out.push(ModelEdge {
+                        start: poly[i],
+                        end: poly[(i + 1) % poly.len()],
+                        element_id: w.id.clone(),
+                    });
+                }
+            }
+            continue;
+        }
+        if let Element::Wall(w) = element {
+            let parts = w
+                .parts(project.wall_height(w).unwrap_or(w.height_m))
+                .into_iter()
+                .map(Element::Extrusion)
+                .collect::<Vec<_>>();
+            out.extend(wireframe(project, parts.iter()));
+            continue;
+        }
         let poly = outline(element);
         if poly.len() < 3 {
             continue;
@@ -207,13 +232,88 @@ pub fn render_viewpoint(project: &Project, viewpoint: &Viewpoint) -> VectorDrawi
                 {
                     continue;
                 }
-                drawing.polygon(&outline(element), element.id());
+                match element {
+                    Element::Sketch(s) => {
+                        for [a, b] in s.edges(0.) {
+                            drawing.edge([a[0], a[1]], [b[0], b[1]], &s.id);
+                        }
+                    }
+                    Element::Wall(_) => {}
+                    _ => drawing.polygon(&outline(element), element.id()),
+                }
+            }
+            for level in &project.levels {
+                if viewpoint
+                    .level_id
+                    .as_ref()
+                    .is_some_and(|id| id != &level.id)
+                {
+                    continue;
+                }
+                for f in project.wall_plan(&level.id) {
+                    drawing.polygon(&f.polygon, &f.wall_id);
+                }
             }
         }
         ViewpointKind::Section => {
             let yaw = viewpoint.camera.yaw_deg.to_radians();
             let marker = [viewpoint.marker[0], viewpoint.marker[1]];
             for element in &project.elements {
+                let surfaces = match element {
+                    Element::Sketch(s) => Some(
+                        s.surfaces(project.level_elevation(&s.level_id))
+                            .into_iter()
+                            .map(|(_, p)| p)
+                            .collect::<Vec<_>>(),
+                    ),
+                    Element::Wall(w)
+                        if !matches!(w.section, crate::wall_section::Section::Vertical) =>
+                    {
+                        Some(w.surfaces(
+                            project.wall_height(w).unwrap_or(w.height_m),
+                            project.level_elevation(&w.level_id),
+                        ))
+                    }
+                    _ => None,
+                };
+                if let Some(surfaces) = surfaces {
+                    let normal = [yaw.sin(), yaw.cos()];
+                    let right = [yaw.cos(), -yaw.sin()];
+                    let dot = |p: Point3, axis: Point2| {
+                        (p[0] - marker[0]) * axis[0] + (p[1] - marker[1]) * axis[1]
+                    };
+                    for poly in surfaces {
+                        let mut hits = vec![];
+                        for i in 0..poly.len() {
+                            let (a, b) = (poly[i], poly[(i + 1) % poly.len()]);
+                            let (da, db) = (dot(a, normal), dot(b, normal));
+                            if da.abs() < 1e-8 {
+                                hits.push([dot(a, right), a[2]]);
+                            }
+                            if da * db < -1e-14 {
+                                let t = da / (da - db);
+                                let p = std::array::from_fn(|j| a[j] + t * (b[j] - a[j]));
+                                hits.push([dot(p, right), p[2]]);
+                            }
+                        }
+                        if hits.len() == 2 {
+                            drawing.edge(hits[0], hits[1], element.id())
+                        } else if hits.len() > 2 {
+                            drawing.polygon(&hits, element.id())
+                        }
+                    }
+                    continue;
+                }
+                if let Element::Wall(w) = element {
+                    let base = project.level_elevation(&w.level_id);
+                    for s in w.parts(project.wall_height(w).unwrap_or(w.height_m)) {
+                        if let Some((l, r)) = section_interval(&s.profile, marker, yaw) {
+                            let (b, t) = s.limits(base);
+                            drawing.polygon(&[[l, b], [r, b], [r, t], [l, t]], &w.id);
+                        }
+                    }
+                    continue;
+                }
                 let poly = outline(element);
                 if let Some((min, max)) = section_interval(&poly, marker, yaw) {
                     let (z0, z1) = vertical_limits(project, element);
@@ -644,6 +744,7 @@ mod tests {
             end: [2.0, 0.0],
             thickness_m: 0.2,
             height_m: 3.0,
+            ..Wall::default()
         }));
         p.elements.push(Element::Slab(Slab {
             id: "slab-1".into(),

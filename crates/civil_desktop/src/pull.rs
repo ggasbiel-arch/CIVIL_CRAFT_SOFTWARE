@@ -9,6 +9,7 @@ pub(super) struct PullTool {
 
 pub(super) struct Motion {
     pub source: Extrusion,
+    pub sketch: Option<civil_core::sketch::Sketch>,
     pub face: PrismFace,
     level_z: f64,
     anchor: [f64; 3],
@@ -26,6 +27,7 @@ impl Motion {
     ) -> Result<Self, String> {
         Ok(Self {
             normal: face.outward(source)?,
+            sketch: None,
             source: source.clone(),
             face,
             level_z,
@@ -35,6 +37,53 @@ impl Motion {
         })
     }
 
+    pub fn start_face(
+        s: &civil_core::sketch::Sketch,
+        face: PrismFace,
+        z: f64,
+        anchor: [f64; 3],
+    ) -> Result<Self, String> {
+        let source = Extrusion {
+            id: s.id.clone(),
+            profile: s.points.clone(),
+            level_id: s.level_id.clone(),
+            translation_m: [0.; 3],
+            height_m: s.depth.abs(),
+            properties: Default::default(),
+        };
+        let mut m = Self::start(&source, PrismFace::Top, z, anchor)?;
+        let axis = match s.plane {
+            civil_core::sketch::Plane::XY => 2,
+            civil_core::sketch::Plane::XZ => 1,
+            civil_core::sketch::Plane::YZ => 0,
+        };
+        m.normal = [0.; 3];
+        m.normal[axis] =
+            if s.depth < 0. { -1. } else { 1. } * if face == PrismFace::Base { -1. } else { 1. };
+        m.face = face;
+        m.sketch = Some(s.clone());
+        Ok(m)
+    }
+    pub fn moved_face(
+        &self,
+        s: &civil_core::sketch::Sketch,
+    ) -> Result<civil_core::sketch::Sketch, String> {
+        let mut next = s.clone();
+        let d = self.measure()?;
+        if d.abs() <= TOLERANCE_M {
+            return Err("Mova a face ou informe uma distância.".into());
+        }
+        let delta = if s.depth < 0. { -d } else { d };
+        next.depth += delta;
+        if s.depth != 0. && next.depth * s.depth <= 0. {
+            return Err("A face atingiu a base.".into());
+        }
+        if self.face == PrismFace::Base {
+            next.offset -= delta;
+        }
+        next.validate()?;
+        Ok(next)
+    }
     pub fn read_pointer(&mut self, camera: &Camera, rect: Rect, pos: Pos2) {
         let (w, h) = (f64::from(rect.width()), f64::from(rect.height()));
         let Some(origin) = camera.project(self.anchor, w, h) else {
@@ -172,6 +221,7 @@ impl StudioApp {
                 cam.pitch_deg = -30.;
             }
         }
+        self.author = None;
         self.rectangle = None;
         self.cad.open = false;
         self.orbit_tool = false;

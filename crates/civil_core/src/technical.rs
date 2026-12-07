@@ -155,6 +155,7 @@ pub fn derived_dimensions(project: &Project, point: &Viewpoint) -> Vec<Dimension
                     continue;
                 }
                 match e {
+                    Element::Sketch(_) => {}
                     Element::Wall(w) => {
                         let d = (w.end[0] - w.start[0]).hypot(w.end[1] - w.start[1]);
                         if d > 0.001 {
@@ -227,83 +228,57 @@ pub fn derived_dimensions(project: &Project, point: &Viewpoint) -> Vec<Dimension
     result
 }
 
-fn diag_segments(
-    min: Point2,
-    max: Point2,
-    spacing: f64,
-    ascending: bool,
-    id: &str,
-    out: &mut Vec<DrawingLine>,
-) {
-    if max[0] - min[0] < EPS || max[1] - min[1] < EPS {
-        return;
-    }
-    let (first, last) = if ascending {
-        (min[1] - max[0], max[1] - min[0])
-    } else {
-        (min[1] + min[0], max[1] + max[0])
-    };
-    let mut c = first;
-    let mut count = 0;
-    while c <= last && count < 2000 {
-        let mut hits = Vec::new();
-        for x in [min[0], max[0]] {
-            let y = if ascending { x + c } else { c - x };
-            if y >= min[1] - EPS && y <= max[1] + EPS {
-                hits.push([x, y]);
-            }
-        }
-        for y in [min[1], max[1]] {
-            let x = if ascending { y - c } else { c - y };
-            if x >= min[0] - EPS
-                && x <= max[0] + EPS
-                && hits
-                    .iter()
-                    .all(|p: &Point2| (p[0] - x).abs() > EPS || (p[1] - y).abs() > EPS)
-            {
-                hits.push([x, y]);
-            }
-        }
-        if hits.len() >= 2 {
-            out.push(DrawingLine {
-                start: hits[0],
-                end: hits[1],
-                element_id: id.to_owned(),
-            });
-        }
-        c += spacing;
-        count += 1;
-    }
-}
-
-/// Section cut rectangles use model coordinates; fills remain vector line segments.
-/// The spacing argument is in model metres, computed from requested print scale.
+/// Intersect the hatch scanlines with the actual cut boundaries. Paired
+/// intersections leave openings empty, including multiple pieces of one wall.
 pub fn section_hatches(
     drawing: &VectorDrawing,
     pattern: HatchPattern,
-    spacing_model_m: f64,
+    spacing: f64,
 ) -> Vec<DrawingLine> {
-    if pattern == HatchPattern::None || !spacing_model_m.is_finite() || spacing_model_m <= 0.0 {
-        return Vec::new();
+    if pattern == HatchPattern::None || !spacing.is_finite() || spacing <= 0. {
+        return vec![];
     }
-    let mut groups: BTreeMap<&str, (Point2, Point2)> = BTreeMap::new();
-    for line in &drawing.lines {
-        let g = groups.entry(line.element_id.as_str()).or_insert((
-            [f64::INFINITY, f64::INFINITY],
-            [f64::NEG_INFINITY, f64::NEG_INFINITY],
-        ));
-        for p in [line.start, line.end] {
-            for axis in 0..2 {
-                g.0[axis] = g.0[axis].min(p[axis]);
-                g.1[axis] = g.1[axis].max(p[axis]);
+    let mut groups: BTreeMap<&str, Vec<&DrawingLine>> = BTreeMap::new();
+    for edge in &drawing.lines {
+        groups.entry(&edge.element_id).or_default().push(edge);
+    }
+    let mut out = vec![];
+    for (id, edges) in groups {
+        for slope in [-1., 1.] {
+            if slope > 0. && pattern != HatchPattern::Cross {
+                continue;
             }
-        }
-    }
-    let mut out = Vec::new();
-    for (id, (lo, hi)) in groups {
-        diag_segments(lo, hi, spacing_model_m, false, id, &mut out);
-        if pattern == HatchPattern::Cross {
-            diag_segments(lo, hi, spacing_model_m, true, id, &mut out);
+            let intercept = |p: Point2| p[1] - slope * p[0];
+            let mut lo = f64::INFINITY;
+            let mut hi = f64::NEG_INFINITY;
+            for e in &edges {
+                for p in [e.start, e.end] {
+                    let v = intercept(p);
+                    lo = lo.min(v);
+                    hi = hi.max(v);
+                }
+            }
+            for k in 0..(((hi - lo) / spacing).ceil() as usize).min(2000) {
+                let c = lo + (k as f64 + 0.5) * spacing;
+                let mut xs = vec![];
+                for e in &edges {
+                    let a = intercept(e.start);
+                    let b = intercept(e.end);
+                    if (a <= c && c < b) || (b <= c && c < a) {
+                        xs.push(e.start[0] + (e.end[0] - e.start[0]) * (c - a) / (b - a));
+                    }
+                }
+                xs.sort_by(f64::total_cmp);
+                for pair in xs.as_chunks::<2>().0 {
+                    if pair[1] - pair[0] > EPS {
+                        out.push(DrawingLine {
+                            start: [pair[0], slope * pair[0] + c],
+                            end: [pair[1], slope * pair[1] + c],
+                            element_id: id.into(),
+                        });
+                    }
+                }
+            }
         }
     }
     out
@@ -329,26 +304,7 @@ fn point_in_polygon(p: Point2, polygon: &[Point2]) -> bool {
 }
 fn prism(element: &Element, z: f64) -> (Vec<Point2>, f64, f64) {
     match element {
-        Element::Wall(w) => {
-            let dx = w.end[0] - w.start[0];
-            let dy = w.end[1] - w.start[1];
-            let length = dx.hypot(dy);
-            if length < EPS {
-                return (Vec::new(), z, z);
-            }
-            let nx = -dy * w.thickness_m / (2.0 * length);
-            let ny = dx * w.thickness_m / (2.0 * length);
-            (
-                vec![
-                    [w.start[0] + nx, w.start[1] + ny],
-                    [w.end[0] + nx, w.end[1] + ny],
-                    [w.end[0] - nx, w.end[1] - ny],
-                    [w.start[0] - nx, w.start[1] - ny],
-                ],
-                z,
-                z + w.height_m,
-            )
-        }
+        Element::Wall(_) | Element::Sketch(_) => (Vec::new(), z, z),
         Element::Slab(s) => (s.polygon.clone(), z - s.thickness_m, z),
         Element::Extrusion(s) => {
             let (lo, hi) = s.limits(z);
@@ -404,19 +360,70 @@ fn segment_hits_prism(
     }
     false
 }
-fn occluded(project: &Project, sample: Point3, eye: Point3) -> bool {
-    for element in &project.elements {
-        let z = project
-            .levels
-            .iter()
-            .find(|l| l.id == element.level_id())
-            .map_or(0.0, |l| l.elevation_m);
-        let (polygon, low, high) = prism(element, z);
-        if segment_hits_prism(eye, sample, &polygon, low, high) {
-            return true;
+enum Occluder {
+    Prism(Vec<Point2>, f64, f64),
+    Triangle([Point3; 3]),
+}
+fn occluders(project: &Project) -> Vec<Occluder> {
+    let mut out = vec![];
+    for e in &project.elements {
+        let z = project.level_elevation(e.level_id());
+        let surfaces = match e {
+            Element::Sketch(s) => s.surfaces(z).into_iter().map(|(_, p)| p).collect(),
+            Element::Wall(w) => {
+                let h = project.wall_height(w).unwrap_or(w.height_m);
+                if matches!(w.section, crate::wall_section::Section::Vertical) {
+                    for part in w.parts(h) {
+                        let (lo, hi) = part.limits(z);
+                        out.push(Occluder::Prism(part.profile, lo, hi));
+                    }
+                    continue;
+                }
+                w.surfaces(h, z)
+            }
+            _ => {
+                let (p, b, t) = prism(e, z);
+                out.push(Occluder::Prism(p, b, t));
+                continue;
+            }
+        };
+        for poly in surfaces {
+            for i in 1..poly.len() - 1 {
+                out.push(Occluder::Triangle([poly[0], poly[i], poly[i + 1]]));
+            }
         }
     }
-    false
+    out
+}
+fn hidden_by(scene: &[Occluder], p: Point3, eye: Point3) -> bool {
+    let sub = |a: Point3, b: Point3| std::array::from_fn(|i| a[i] - b[i]);
+    let cross = |a: Point3, b: Point3| {
+        [
+            a[1] * b[2] - a[2] * b[1],
+            a[2] * b[0] - a[0] * b[2],
+            a[0] * b[1] - a[1] * b[0],
+        ]
+    };
+    let dot = |a: Point3, b: Point3| (0..3).map(|i| a[i] * b[i]).sum::<f64>();
+    let ray = sub(p, eye);
+    scene.iter().any(|e| match e {
+        Occluder::Prism(poly, lo, hi) => segment_hits_prism(eye, p, poly, *lo, *hi),
+        Occluder::Triangle([a, b, c]) => {
+            let e1 = sub(*b, *a);
+            let e2 = sub(*c, *a);
+            let h = cross(ray, e2);
+            let det = dot(e1, h);
+            if det.abs() < 1e-12 {
+                return false;
+            }
+            let d = sub(eye, *a);
+            let u = dot(d, h) / det;
+            let q = cross(d, e1);
+            let v = dot(ray, q) / det;
+            let t = dot(e2, q) / det;
+            u >= 0. && v >= 0. && u + v <= 1. && t > 1e-8 && t < 1. - 1e-8
+        }
+    })
 }
 fn interpolate(a: Point3, b: Point3, t: f64) -> Point3 {
     [
@@ -456,6 +463,7 @@ pub fn hidden_line_drawing(
             ])
         }
     };
+    let scene = occluders(project);
     let segments = 12;
     for edge in model_wireframe(project) {
         let mut open: Option<Point3> = None;
@@ -483,7 +491,7 @@ pub fn hidden_line_drawing(
                     sample[2],
                 ]
             };
-            if !occluded(project, sample, eye) {
+            if !hidden_by(&scene, sample, eye) {
                 if open.is_none() {
                     open = Some(a);
                 }
@@ -563,6 +571,7 @@ mod tests {
             end: [4.0, 0.0],
             thickness_m: 0.2,
             height_m: 3.0,
+            ..Wall::default()
         }));
         let view = p
             .workspace
@@ -623,6 +632,7 @@ mod tests {
             end: [4.0, 0.0],
             thickness_m: 0.4,
             height_m: 4.0,
+            ..Wall::default()
         }));
         project.elements.push(Element::Wall(Wall {
             id: "far".into(),
@@ -631,6 +641,7 @@ mod tests {
             end: [1.0, 3.0],
             thickness_m: 0.2,
             height_m: 2.5,
+            ..Wall::default()
         }));
         let mut view = project.workspace.viewpoints[0].clone();
         view.id = "elev-test".into();
@@ -670,6 +681,7 @@ mod tests {
             end: [4.0, 0.0],
             thickness_m: 0.2,
             height_m: 3.0,
+            ..Wall::default()
         }));
         let vp = p
             .workspace

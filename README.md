@@ -104,3 +104,15 @@ Em **Retângulo**, marque dois cantos e escolha **Puxar em 3D**. Clique na face 
 Para editar um sólido existente, pressione **P** ou selecione **Empurrar/Puxar**. A face sob o cursor ganha destaque. Uma distância positiva expande o sólido na direção perpendicular à face, e uma distância negativa o reduz. **Esc** cancela a prévia. **Desfazer** e **Refazer** atuam sobre cada edição confirmada. **Perfil numérico** permite editar as coordenadas diretamente.
 
 A edição atua sobre faces inteiras de prismas convexos. Uma redução que eliminaria o volume ou inverteria uma aresta é bloqueada. Recortes internos e furos passantes exigem operações booleanas.
+
+### Desenho livre, paredes e níveis
+
+Em **Desenhar**, escolha linha, arco de três pontos, face ou retângulo. Selecione XY, XZ ou YZ e o afastamento do plano. Marque pontos com o mouse ou informe as duas coordenadas em metros separadas por ponto e vírgula. Encoste no vértice inicial para fechar uma face. A opção **Puxar face em 3D** abre a vista do perfil para a extrusão com o mouse ou uma distância digitada.
+
+Em **Parede**, escolha reta, curva, recinto, traçado encadeado ou poligonal. Depois de criar a parede, **Editar parede** abre o perfil, os vínculos de altura, as camadas, as aberturas e a apresentação. Para editar uma parede existente, use **Selecionar** e clique na borda em planta. A tabela **Quantitativos de paredes** apresenta o volume geométrico por elemento, incluindo os vãos próprios.
+
+No mapa **Projeto**, abra **Pavimentos → Referências de nível**. Escolha **Global** ou crie uma edificação com cota de origem. Para um bloco com origem em 100 m, um pavimento relativo de 3 m fica na cota global 103 m. Mover a origem atualiza os pavimentos vinculados. Reatribuir um pavimento entre referências preserva sua posição física.
+
+Use os quatro mapas do Navegador para acessar pontos de vista, vistas e tabelas, pranchas e conjuntos de publicação. **Organizar documentação** vincula vistas às pranchas e itens aos conjuntos. Use o caminho de pasta para agrupar vistas ou pranchas. Vincular uma pasta a uma categoria cria vistas para os pontos atuais e futuros daquele tipo.
+
+O [inventário de paredes e Navegador](docs/PAREDES_E_NAVEGADOR.html) relaciona os recursos ao manual local, informa as limitações e aponta as páginas de origem.
