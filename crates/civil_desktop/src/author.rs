@@ -1,9 +1,17 @@
 use super::*;
 use crate::plan::PlanView;
+use civil_core::circle::{Circle, Constraint, tangent_circles};
 use civil_core::{
     Element, Wall,
     sketch::{self, Kind, Plane, Sketch},
 };
+#[derive(Clone, Copy, PartialEq)]
+enum Construction {
+    Three,
+    Circumference,
+    Center,
+    Tangent,
+}
 type Point = [f64; 2];
 
 #[derive(Clone, Copy, PartialEq)]
@@ -43,6 +51,12 @@ impl Mode {
 }
 pub(super) struct Author {
     mode: Mode,
+    construction: Construction,
+    full: bool,
+    clockwise: bool,
+    constraints: Vec<Constraint>,
+    next_constraint: Option<Constraint>,
+    solutions: Vec<Circle>,
     plane: Plane,
     offset: f64,
     level: String,
@@ -78,6 +92,11 @@ impl Author {
         })
     }
     fn add(&mut self, app: &mut StudioApp, p: Point) -> Result<(), String> {
+        if matches!(self.mode, Mode::Arc | Mode::WallArc)
+            && self.construction != Construction::Three
+        {
+            return self.curve_input(app, p);
+        }
         if self.points.is_empty() {
             self.points.push(p);
             return Ok(());
@@ -219,7 +238,7 @@ impl Author {
         if keep {
             self.points.push(p);
         } else {
-            self.points.clear();
+            self.clear_points();
         }
         Ok(())
     }
@@ -240,19 +259,54 @@ impl Author {
                 Mode::WallPolygon,
             ] {
                 if ui.selectable_value(&mut self.mode, m, m.label()).clicked() {
-                    self.points.clear();
+                    self.clear_points();
+                    if m == Mode::Arc && self.construction == Construction::Tangent {
+                        self.construction = Construction::Three;
+                    }
                     if m.wall() {
                         self.plane = Plane::XY;
                     }
                 }
             }
         });
+        if matches!(self.mode, Mode::Arc | Mode::WallArc) {
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Construção");
+                for (c, label) in [
+                    (Construction::Three, "Três pontos"),
+                    (Construction::Center, "Centro e raio"),
+                    (Construction::Circumference, "Circunferência e fim"),
+                    (Construction::Tangent, "Tangências"),
+                ] {
+                    if c == Construction::Tangent && self.mode != Mode::WallArc {
+                        continue;
+                    }
+                    if ui
+                        .selectable_value(&mut self.construction, c, label)
+                        .changed()
+                    {
+                        self.clear_points();
+                    }
+                }
+                if matches!(
+                    self.construction,
+                    Construction::Center | Construction::Circumference
+                ) {
+                    ui.checkbox(&mut self.clockwise, "Horário");
+                    if self.mode == Mode::WallArc
+                        && ui.checkbox(&mut self.full, "Círculo completo").changed()
+                    {
+                        self.clear_points();
+                    }
+                }
+            });
+        }
         ui.horizontal_wrapped(|ui| {
             if !self.mode.wall() {
                 ui.label("Plano");
                 for (axis, name) in [(Plane::XY, "XY"), (Plane::XZ, "XZ"), (Plane::YZ, "YZ")] {
                     if ui.selectable_value(&mut self.plane, axis, name).changed() {
-                        self.points.clear();
+                        self.clear_points();
                         self.fit = true;
                         self.selection = None;
                     }
@@ -267,7 +321,7 @@ impl Author {
                 )
                 .changed()
             {
-                self.points.clear();
+                self.clear_points();
             }
             if self.mode.wall() {
                 ui.add(
@@ -291,12 +345,14 @@ impl Author {
             ] {
                 if ui.add_enabled(ok, egui::Button::new(name)).clicked() {
                     app.cad.step(&mut app.project, f);
-                    self.points.clear();
+                    self.clear_points();
                     self.selection = None;
                 }
             }
-            if !self.points.is_empty() && ui.button("Encerrar traçado").clicked() {
-                self.points.clear();
+            if (!self.points.is_empty() || !self.constraints.is_empty())
+                && ui.button("Encerrar traçado").clicked()
+            {
+                self.clear_points();
             }
             if ui.button("Concluir desenho").clicked() {
                 close = true;
@@ -371,6 +427,19 @@ impl Author {
             }
         }
         let hint = match self.mode {
+            Mode::Arc | Mode::WallArc if self.construction == Construction::Circumference => {
+                "Marque três pontos da circunferência. Para um arco, o quarto clique define a direção final."
+            }
+            Mode::WallArc if self.construction == Construction::Tangent => {
+                if self.solutions.is_empty() {
+                    "Clique em três referências: uma borda reta ou um ponto. Alt força um ponto livre."
+                } else {
+                    "Clique na circunferência que deseja usar."
+                }
+            }
+            Mode::Arc | Mode::WallArc if self.construction == Construction::Center => {
+                "Marque o centro, um ponto do raio e, para um arco, sua direção final."
+            }
             Mode::Arc | Mode::WallArc => "Clique no início, em um ponto do arco e no fim.",
             Mode::Line | Mode::Face | Mode::WallPolygon => {
                 "Clique nos vértices. Volte ao início para fechar a face."
@@ -528,7 +597,59 @@ impl Author {
             };
             let mut path = self.points.clone();
             path.push(point);
-            if matches!(self.mode, Mode::Arc | Mode::WallArc) && path.len() == 3 {
+            if matches!(self.mode, Mode::Arc | Mode::WallArc)
+                && self.construction == Construction::Circumference
+                && path.len() >= 3
+            {
+                if let Some(c) = tangent_circles([
+                    Constraint::Point(path[0]),
+                    Constraint::Point(path[1]),
+                    Constraint::Point(path[2]),
+                ])
+                .first()
+                {
+                    if path.len() == 3 {
+                        path = c.outline();
+                    } else if let Ok([a, m, b]) = c.arc(path[0], point, self.clockwise) {
+                        path = sketch::arc(a, m, b).unwrap_or(path);
+                    }
+                }
+            } else if self.mode == Mode::WallArc && self.construction == Construction::Tangent {
+                path.clear();
+                for c in &self.solutions {
+                    painter.circle_stroke(
+                        screen(c.center),
+                        (c.radius * self.camera.scale) as f32,
+                        Stroke::new(1., Color32::GRAY),
+                    );
+                }
+                if let Some(c) = self.nearest_circle(point) {
+                    path = c.outline();
+                }
+                for c in &self.constraints {
+                    match *c {
+                        Constraint::Point(p) => {
+                            painter.circle_filled(screen(p), 4., active);
+                        }
+                        Constraint::Line(a, b) => {
+                            painter.line_segment([screen(a), screen(b)], Stroke::new(2., active));
+                        }
+                    }
+                }
+            } else if matches!(self.mode, Mode::Arc | Mode::WallArc)
+                && self.construction == Construction::Center
+                && path.len() >= 2
+            {
+                if let Ok(c) = Circle::through(path[0], path[1]) {
+                    if path.len() == 3 {
+                        if let Ok([a, m, b]) = c.arc(path[1], point, self.clockwise) {
+                            path = sketch::arc(a, m, b).unwrap_or(path);
+                        }
+                    } else if self.full && self.mode == Mode::WallArc {
+                        path = c.outline();
+                    }
+                }
+            } else if matches!(self.mode, Mode::Arc | Mode::WallArc) && path.len() == 3 {
                 path = sketch::arc(path[0], path[1], path[2]).unwrap_or(path);
             }
             if matches!(self.mode, Mode::Rect | Mode::WallRect) && path.len() == 2 {
@@ -554,6 +675,19 @@ impl Author {
                         .map(|(_, id)| id)
                         .or(inside);
                 } else {
+                    if self.mode == Mode::WallArc
+                        && self.construction == Construction::Tangent
+                        && vertex.is_none()
+                        && !ui.input(|i| i.modifiers.alt)
+                    {
+                        self.next_constraint = drawing
+                            .lines
+                            .iter()
+                            .map(|l| (segment_distance(raw, l.start, l.end), l))
+                            .filter(|(d, _)| *d <= tol)
+                            .min_by(|a, b| a.0.total_cmp(&b.0))
+                            .map(|(_, l)| Constraint::Line(l.start, l.end));
+                    }
                     clicked = Some(point);
                 }
             }
@@ -565,7 +699,7 @@ impl Author {
             ui.ctx().request_repaint();
         }
         if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-            self.points.clear();
+            self.clear_points();
         }
         if let Some(d) = pull {
             app.start_pull(None);
@@ -599,6 +733,12 @@ impl StudioApp {
         let tool = self.rectangle.take().unwrap();
         self.author = Some(Author {
             mode,
+            construction: Construction::Three,
+            full: false,
+            clockwise: false,
+            constraints: vec![],
+            next_constraint: None,
+            solutions: vec![],
             plane: Plane::XY,
             offset: 0.,
             level: tool.level,
@@ -800,6 +940,162 @@ impl StudioApp {
             });
     }
 }
+impl Author {
+    fn clear_points(&mut self) {
+        self.points.clear();
+        self.constraints.clear();
+        self.solutions.clear();
+        self.next_constraint = None;
+    }
+    fn curve_input(&mut self, app: &mut StudioApp, p: Point) -> Result<(), String> {
+        let (start, via, end, center) = match self.construction {
+            Construction::Tangent => {
+                if self.solutions.is_empty() {
+                    let c = self.next_constraint.take().unwrap_or(Constraint::Point(p));
+                    self.constraints.push(c);
+                    if self.constraints.len() < 3 {
+                        return Ok(());
+                    }
+                    self.solutions = tangent_circles([
+                        self.constraints[0],
+                        self.constraints[1],
+                        self.constraints[2],
+                    ]);
+                    if self.solutions.is_empty() {
+                        self.clear_points();
+                        return Err(
+                            "Sem círculo determinado. Escolha três novas referências.".into()
+                        );
+                    }
+                    if self.solutions.len() > 1 {
+                        app.status = format!(
+                            "{} círculos possíveis. Clique no contorno desejado.",
+                            self.solutions.len()
+                        );
+                        return Ok(());
+                    }
+                }
+                let Some(c) = self.nearest_circle(p) else {
+                    return Err("Selecione a circunferência.".into());
+                };
+                let a = [c.center[0] + c.radius, c.center[1]];
+                (a, None, a, Some(c.center))
+            }
+            Construction::Circumference => {
+                if self.points.len() < 2 {
+                    if self.points.iter().any(|v| sketch::distance(*v, p) < 1e-7) {
+                        return Err("Escolha três pontos distintos.".into());
+                    }
+                    self.points.push(p);
+                    return Ok(());
+                }
+                let third = self.points.get(2).copied().unwrap_or(p);
+                let c = tangent_circles([
+                    Constraint::Point(self.points[0]),
+                    Constraint::Point(self.points[1]),
+                    Constraint::Point(third),
+                ])
+                .into_iter()
+                .next()
+                .ok_or("Três pontos colineares não determinam uma circunferência.")?;
+                if self.mode == Mode::WallArc && self.full {
+                    let start = self.points[0];
+                    (start, None, start, Some(c.center))
+                } else if self.points.len() == 2 {
+                    self.points.push(p);
+                    return Ok(());
+                } else {
+                    let [a, m, b] = c.arc(self.points[0], p, self.clockwise)?;
+                    (a, Some(m), b, None)
+                }
+            }
+            Construction::Center => {
+                if self.points.is_empty() {
+                    self.points.push(p);
+                    return Ok(());
+                }
+                let origin = self.points[0];
+                let start = *self.points.get(1).unwrap_or(&p);
+                let c = Circle::through(origin, start)?;
+                if self.full && self.mode == Mode::WallArc {
+                    (start, None, start, Some(origin))
+                } else if self.points.len() == 1 {
+                    self.points.push(p);
+                    return Ok(());
+                } else {
+                    let [a, b, d] = c.arc(start, p, self.clockwise)?;
+                    (a, Some(b), d, None)
+                }
+            }
+            Construction::Three => unreachable!(),
+        };
+        let mut next = app.project.workspace.next_id;
+        let id = loop {
+            let id = format!("modelo-{next}");
+            next = next.checked_add(1).ok_or("IDs esgotados")?;
+            if !app.project.elements.iter().any(|e| e.id() == id) {
+                break id;
+            }
+        };
+        let element = if self.mode == Mode::Arc {
+            self.make(
+                id.clone(),
+                Kind::Arc,
+                vec![start, via.ok_or("Arco sem ponto intermediário.")?, end],
+            )
+        } else {
+            Element::Wall(Wall {
+                id: id.clone(),
+                level_id: self.level.clone(),
+                start,
+                end,
+                curve_via: via,
+                circle_center: center.map(Box::new),
+                clockwise: self.clockwise,
+                base_offset_m: self.offset,
+                height_m: self.height,
+                thickness_m: self.thickness,
+                ..Default::default()
+            })
+        };
+        let mut items = vec![element];
+        if let Element::Sketch(s) = &items[0]
+            && let Some(boundary) = s.close_with(app.project.elements.iter().filter_map(|e| {
+                if let Element::Sketch(s) = e {
+                    Some(s)
+                } else {
+                    None
+                }
+            }))
+        {
+            let face_id = loop {
+                let candidate = format!("modelo-{next}");
+                next = next.checked_add(1).ok_or("IDs esgotados")?;
+                if !app.project.elements.iter().any(|e| e.id() == candidate) {
+                    break candidate;
+                }
+            };
+            items.push(self.make(face_id, Kind::Face, boundary));
+        }
+        let selected = items.last().map(|e| e.id().to_owned());
+        app.cad.history.insert_batch(&mut app.project, items)?;
+        self.selection = selected;
+        app.project.workspace.next_id = next;
+        self.clear_points();
+        Ok(())
+    }
+    fn nearest_circle(&self, p: Point) -> Option<Circle> {
+        self.solutions
+            .iter()
+            .min_by(|a, b| {
+                (sketch::distance(p, a.center) - a.radius)
+                    .abs()
+                    .total_cmp(&(sketch::distance(p, b.center) - b.radius).abs())
+            })
+            .copied()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -889,5 +1185,26 @@ mod tests {
         app.cad.step(&mut app.project, false);
         app.cad.step(&mut app.project, false);
         assert!(app.project.elements.is_empty());
+    }
+    #[test]
+    fn circular_wall_from_plan_clicks_and_undo() {
+        let ctx = egui::Context::default();
+        let mut app = StudioApp::default();
+        button(&ctx, &mut app, "Parede");
+        button(&ctx, &mut app, "Parede curva");
+        button(&ctx, &mut app, "Centro e raio");
+        button(&ctx, &mut app, "Círculo completo");
+        click(&ctx, &mut app, Pos2::new(470., 510.));
+        click(&ctx, &mut app, Pos2::new(620., 510.));
+        let [Element::Wall(w)] = app.project.elements.as_slice() else {
+            panic!("Esperada uma parede circular: {}", app.status)
+        };
+        assert!(w.circle_center.is_some());
+        near_full_circle(w);
+        button(&ctx, &mut app, "Desfazer");
+        assert!(app.project.elements.is_empty());
+    }
+    fn near_full_circle(w: &Wall) {
+        assert!((w.circle().unwrap().3.abs() - std::f64::consts::TAU).abs() < 1e-8);
     }
 }

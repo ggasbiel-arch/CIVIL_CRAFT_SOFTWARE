@@ -1,8 +1,10 @@
 //! Projeto 2 — núcleo paramétrico inicial (não contém um kernel B-Rep).
+pub mod circle;
 pub mod components;
 pub mod documentation;
 pub mod geometry;
 pub mod history;
+pub mod masters;
 pub mod navigation;
 pub mod sketch;
 pub mod technical;
@@ -47,6 +49,10 @@ pub enum Element {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
 pub struct Wall {
+    #[serde(default)]
+    pub circle_center: Option<Box<[f64; 2]>>,
+    #[serde(default)]
+    pub clockwise: bool,
     #[serde(default)]
     pub classification: String,
     #[serde(default)]
@@ -227,6 +233,18 @@ fn valid_xy(point: [f64; 2]) -> bool {
 }
 fn validate_wall(wall: &Wall) -> Result<(), String> {
     wall.validate_layers()?;
+    if wall.circle_center.is_some()
+        && (wall.curve_via.is_some()
+            || wall.end != wall.start
+            || !wall.polygon.is_empty()
+            || wall.end_thickness.is_some()
+            || wall.circle().is_none())
+    {
+        return Err(
+            "A parede circular exige centro e raio válidos e espessura constante ao longo do eixo."
+                .into(),
+        );
+    }
     if wall.curve_via.is_some() && wall.circle().is_none() {
         return Err("Arco de parede inválido.".into());
     }

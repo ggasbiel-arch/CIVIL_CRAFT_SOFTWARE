@@ -352,6 +352,8 @@ pub struct SheetPlacement {
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Sheet {
+    #[serde(default)]
+    pub master_id: Option<String>,
     pub id: String,
     pub number: String,
     pub title: String,
@@ -366,6 +368,7 @@ impl Sheet {
             id,
             number,
             title,
+            master_id: None,
             width_mm: 420.0,
             height_mm: 297.0,
             placements: Vec::new(),
@@ -549,6 +552,26 @@ pub fn export_sheet_pdf(project: &Project, sheet: &Sheet) -> Result<Vec<u8>, Str
         ),
     );
 
+    if let Some(m) = project.workspace.master_for(sheet) {
+        for item in &m.items {
+            match item {
+                crate::masters::MasterItem::Text { at, size_pt, text } => pdf_text(
+                    &mut cmd,
+                    at[0] * PT_PER_MM,
+                    (sheet.height_mm - at[1]) * PT_PER_MM,
+                    *size_pt,
+                    &crate::masters::field_text(text, project, sheet),
+                ),
+                crate::masters::MasterItem::Line { start, end } => pdf_line(
+                    &mut cmd,
+                    start[0] * PT_PER_MM,
+                    (sheet.height_mm - start[1]) * PT_PER_MM,
+                    end[0] * PT_PER_MM,
+                    (sheet.height_mm - end[1]) * PT_PER_MM,
+                ),
+            }
+        }
+    }
     for placement in &sheet.placements {
         let saved = project
             .workspace

@@ -59,6 +59,21 @@ impl Wall {
         Ok(())
     }
     pub fn circle(&self) -> Option<(Point, f64, f64, f64)> {
+        if let Some(&c) = self.circle_center.as_deref() {
+            let radius = crate::sketch::distance(c, self.start);
+            return (radius.is_finite() && radius > 1e-7).then(|| {
+                (
+                    c,
+                    radius,
+                    (self.start[1] - c[1]).atan2(self.start[0] - c[0]),
+                    if self.clockwise {
+                        -std::f64::consts::TAU
+                    } else {
+                        std::f64::consts::TAU
+                    },
+                )
+            });
+        }
         let m = self.curve_via?;
         let a = self.start;
         let u = [m[0] - a[0], m[1] - a[1]];
@@ -105,8 +120,52 @@ impl Wall {
             ReferenceAxis::CoreRight => r,
         }
     }
+    /// Move the reference axis while preserving the material boundaries and the
+    /// angular positions of openings on curved walls of constant thickness.
+    pub fn relocate_axis(&mut self, new: ReferenceAxis) -> Result<(), String> {
+        if self.end_thickness.is_some() || !self.polygon.is_empty() {
+            return Err(
+                "A mudança de eixo com corpo fixo requer espessura constante e uma parede de eixo."
+                    .into(),
+            );
+        }
+        let mut next = self.clone();
+        next.axis = new;
+        let shift = self.axis_distance() - next.axis_distance();
+        if let Some((center, r, _, sweep)) = self.circle() {
+            let ratio = (r - sweep.signum() * shift) / r;
+            if !ratio.is_finite() || ratio <= 1e-7 {
+                return Err("O novo eixo ultrapassa o centro da curva.".into());
+            }
+            let move_point =
+                |p: [f64; 2]| std::array::from_fn(|i| center[i] + ratio * (p[i] - center[i]));
+            next.start = move_point(self.start);
+            next.end = move_point(self.end);
+            next.curve_via = self.curve_via.map(move_point);
+            for o in &mut next.openings {
+                o.start *= ratio;
+                o.width *= ratio;
+            }
+        } else {
+            let l = self.length_m();
+            if l < 1e-7 {
+                return Err("Eixo sem comprimento.".into());
+            }
+            let normal = [
+                (self.start[1] - self.end[1]) / l,
+                (self.end[0] - self.start[0]) / l,
+            ];
+            next.start = std::array::from_fn(|i| self.start[i] + shift * normal[i]);
+            next.end = std::array::from_fn(|i| self.end[i] + shift * normal[i]);
+        }
+        *self = next;
+        Ok(())
+    }
     pub fn reverse(&mut self) {
         let length = self.length_m();
+        if self.circle_center.is_some() {
+            self.clockwise = !self.clockwise;
+        }
         std::mem::swap(&mut self.start, &mut self.end);
         self.offset_m = -self.offset_m;
         self.axis = match self.axis {

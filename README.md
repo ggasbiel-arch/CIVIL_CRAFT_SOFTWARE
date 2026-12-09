@@ -28,7 +28,7 @@ Confira a largura e a profundidade ou digite novas medidas em metros, usando pon
 
 Leia [Guia operacional E3](docs/GUIA_CIVIL_CRAFT_E3.md) e [Matriz funcional original](docs/MATRIZ_FUNCIONAL_ARCHICAD_ORIGINAL.md). O manual de terceiros **não foi copiado**. A matriz utiliza documentação pública somente como referência de comportamentos.
 
-**Uso técnico:** os desenhos ainda não incluem cotagem executiva completa, hidden-line exata, hachuras por material, layout mestre, bibliotecas BIM profissionais ou conformidade ABNT validada.
+**Uso técnico:** os desenhos ainda não incluem cotagem executiva completa, hidden-line exata, hachuras por material, bibliotecas BIM profissionais ou conformidade ABNT validada.
 
 ## E2 — Documentação e PDF vetorial (histórico)
 
@@ -116,3 +116,9 @@ No mapa **Projeto**, abra **Pavimentos → Referências de nível**. Escolha **G
 Use os quatro mapas do Navegador para acessar pontos de vista, vistas e tabelas, pranchas e conjuntos de publicação. **Organizar documentação** vincula vistas às pranchas e itens aos conjuntos. Use o caminho de pasta para agrupar vistas ou pranchas. Vincular uma pasta a uma categoria cria vistas para os pontos atuais e futuros daquele tipo.
 
 O [inventário de paredes e Navegador](docs/PAREDES_E_NAVEGADOR.html) relaciona os recursos ao manual local, informa as limitações e aponta as páginas de origem.
+
+Em **Parede → Parede curva**, escolha a construção por três pontos, centro e raio, circunferência com fim escolhido ou tangências. Com **Círculo completo**, a parede circular é um elemento único. Em **Tangências**, clique em três pontos ou bordas retas. A prévia permite escolher entre as soluções. No editor de parede, **Manter o corpo no lugar ao mudar o eixo** conserva a geometria e a posição dos vãos nas paredes de espessura constante.
+
+Em **Pranchas → Pranchas-mestre**, crie um mestre, defina o formato do papel e acrescente linhas ou campos de carimbo. Aplique-o à prancha selecionada ou use-o como padrão para novas pranchas. As folhas vinculadas recebem as alterações na prévia e no PDF. Uma redução de papel que cortaria um quadro existente é recusada.
+
+No **Organizador**, arraste uma vista salva até a prancha ou o conjunto de publicação desejado. Arraste uma prancha para incluí-la em um conjunto. Na **Prévia do ponto de vista**, a roda amplia o desenho, arrastar desloca a imagem e um duplo clique volta a enquadrar.

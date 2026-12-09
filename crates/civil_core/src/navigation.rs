@@ -333,6 +333,8 @@ pub struct PublisherSet {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Workspace {
+    pub masters: Vec<crate::masters::MasterLayout>,
+    pub default_master: Option<String>,
     pub folders: std::collections::BTreeMap<String, String>,
     pub linked_folders: Vec<(ViewpointKind, String)>,
     pub camera: Camera,
@@ -347,6 +349,8 @@ pub struct Workspace {
 impl Default for Workspace {
     fn default() -> Self {
         Self {
+            masters: vec![],
+            default_master: None,
             folders: Default::default(),
             linked_folders: vec![],
             camera: Camera::default(),
@@ -531,7 +535,28 @@ impl Workspace {
             }
         }
         let mut sheet_ids = HashSet::new();
+        let mut master_ids = HashSet::new();
+        for m in &self.masters {
+            m.validate()?;
+            if !master_ids.insert(m.id.as_str()) {
+                return Err("ID de mestre repetido.".into());
+            }
+        }
+        if self
+            .default_master
+            .as_ref()
+            .is_some_and(|id| !master_ids.contains(id.as_str()))
+        {
+            return Err("Mestre padrão inexistente.".into());
+        }
         for sheet in &self.sheets {
+            if sheet.master_id.is_some()
+                && self
+                    .master_for(sheet)
+                    .is_none_or(|m| m.width_mm != sheet.width_mm || m.height_mm != sheet.height_mm)
+            {
+                return Err("Formato ou vínculo de mestre inválido.".into());
+            }
             sheet.validate()?;
             if !sheet_ids.insert(sheet.id.as_str()) {
                 return Err("ID de prancha repetido".into());
