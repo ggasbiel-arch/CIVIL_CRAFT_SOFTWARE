@@ -7,6 +7,9 @@ use civil_core::{
 impl StudioApp {
     pub(super) fn apply_wall(&mut self, wall: Wall) -> bool {
         let mut wall = wall;
+        if wall.circle_center.is_some() {
+            wall.end = wall.start;
+        }
         if !wall.layers.is_empty() {
             wall.thickness_m = wall.layers.iter().map(|l| l.thickness_m).sum();
         }
@@ -153,6 +156,9 @@ impl StudioApp {
                             }
                         });
                     }
+                    if ui.button("Usar a próxima aresta como referência").clicked() {
+                        wall.polygon.rotate_left(1);
+                    }
                     wall.start = wall.polygon[0];
                     wall.end = wall.polygon[1];
                 } else {
@@ -161,6 +167,14 @@ impl StudioApp {
                         .clicked()
                     {
                         wall.reverse();
+                    }
+                    if let Some(c) = wall.circle_center.as_deref_mut() {
+                        ui.horizontal(|ui| {
+                            ui.label("Centro do círculo (m)");
+                            for v in c {
+                                ui.add(egui::DragValue::new(v).speed(0.05));
+                            }
+                        });
                     }
                     if let Some(p) = &mut wall.curve_via {
                         ui.horizontal(|ui| {
@@ -171,7 +185,9 @@ impl StudioApp {
                         });
                     }
                     let mut taper = wall.end_thickness.is_some();
-                    if ui.checkbox(&mut taper, "Espessura variável").changed() {
+                    if wall.circle_center.is_none()
+                        && ui.checkbox(&mut taper, "Espessura variável").changed()
+                    {
                         wall.end_thickness = taper.then_some(wall.thickness_m);
                     }
                     if let Some(x) = &mut wall.end_thickness {
@@ -185,6 +201,9 @@ impl StudioApp {
                 }
                 if wall.polygon.is_empty() {
                     for (label, point) in [("Início", &mut wall.start), ("Fim", &mut wall.end)] {
+                        if label == "Fim" && wall.circle_center.is_some() {
+                            continue;
+                        }
                         ui.horizontal(|ui| {
                             ui.label(label);
                             for (coord, label) in point.iter_mut().zip(["X", "Y"]) {
@@ -198,7 +217,12 @@ impl StudioApp {
                         });
                     }
                 }
-                ui.horizontal(|ui| {
+                let mut desired_axis = wall.axis;
+                ui.checkbox(
+                    &mut self.preserve_wall_body,
+                    "Manter o corpo no lugar ao mudar o eixo",
+                );
+                ui.horizontal_wrapped(|ui| {
                     ui.label("Eixo");
                     for (axis, label) in [
                         (ReferenceAxis::CoreLeft, "Borda do núcleo"),
@@ -208,9 +232,18 @@ impl StudioApp {
                         (ReferenceAxis::LeftFace, "Face esquerda"),
                         (ReferenceAxis::RightFace, "Face direita"),
                     ] {
-                        ui.selectable_value(&mut wall.axis, axis, label);
+                        ui.selectable_value(&mut desired_axis, axis, label);
                     }
                 });
+                if desired_axis != wall.axis {
+                    if self.preserve_wall_body {
+                        if let Err(e) = wall.relocate_axis(desired_axis) {
+                            self.status = e;
+                        }
+                    } else {
+                        wall.axis = desired_axis;
+                    }
+                }
                 ui.add(
                     egui::DragValue::new(&mut wall.offset_m)
                         .prefix("Deslocamento ")

@@ -45,7 +45,50 @@ pub(super) fn tree(
     }
     root.show(ui, selected)
 }
+#[derive(Clone)]
+enum Source {
+    View(String),
+    Sheet(String),
+}
+enum Destination {
+    Sheet(String),
+    Publish(String),
+}
+fn drag_item(
+    ui: &mut egui::Ui,
+    selected: &mut String,
+    id: &str,
+    title: &str,
+    source: Source,
+) -> egui::Response {
+    let r = ui.add(egui::Button::selectable(selected == id, title).sense(Sense::click_and_drag()));
+    if r.clicked() {
+        *selected = id.to_owned();
+    }
+    r.dnd_set_drag_payload(source);
+    r
+}
 impl StudioApp {
+    fn organizer_drop(&mut self, source: Source, target: Destination) {
+        match (source, target) {
+            (Source::View(id), Destination::Sheet(sheet)) => {
+                self.selected_view = id;
+                self.selected_sheet = sheet;
+                self.add_view_to_sheet();
+            }
+            (Source::View(id), Destination::Publish(set)) => {
+                self.selected_view = id;
+                self.active_publisher = set;
+                self.append_publisher_item(PublishSource::SavedView);
+            }
+            (Source::Sheet(id), Destination::Publish(set)) => {
+                self.selected_sheet = id;
+                self.active_publisher = set;
+                self.append_publisher_item(PublishSource::Sheet);
+            }
+            (Source::Sheet(_), Destination::Sheet(_)) => {}
+        }
+    }
     pub(super) fn organizer_window(&mut self, ctx: &egui::Context) {
         if !self.organizer {
             return;
@@ -56,6 +99,7 @@ impl StudioApp {
             .resizable(true)
             .default_width(610.)
             .show(ctx, |ui| {
+                let mut drop = None;
                 ui.columns(2, |cols| {
                     cols[0].heading("Origem");
                     cols[1].heading("Destino");
@@ -75,10 +119,15 @@ impl StudioApp {
                         .max_height(125.)
                         .show(&mut cols[0], |ui| {
                             for v in &w.saved_views {
-                                ui.selectable_value(
+                                drag_item(
+                                    ui,
                                     &mut self.selected_view,
-                                    v.id.clone(),
+                                    &v.id,
                                     &v.title,
+                                    Source::View(v.id.clone()),
+                                )
+                                .on_hover_text(
+                                    "Arraste para uma prancha ou um conjunto de publicação.",
                                 );
                             }
                         });
@@ -88,11 +137,21 @@ impl StudioApp {
                         .max_height(95.)
                         .show(&mut cols[1], |ui| {
                             for v in &w.sheets {
-                                ui.selectable_value(
+                                let r = drag_item(
+                                    ui,
                                     &mut self.selected_sheet,
-                                    v.id.clone(),
-                                    format!("{} · {}", v.number, v.title),
+                                    &v.id,
+                                    &format!("{} · {}", v.number, v.title),
+                                    Source::Sheet(v.id.clone()),
                                 );
+                                if let Some(payload) = r.dnd_release_payload::<Source>()
+                                    && let Source::View(_) = payload.as_ref()
+                                {
+                                    drop = Some((
+                                        (*payload).clone(),
+                                        Destination::Sheet(v.id.clone()),
+                                    ));
+                                }
                             }
                         });
                     cols[1].label("Conjuntos de publicação");
@@ -101,14 +160,23 @@ impl StudioApp {
                         .max_height(95.)
                         .show(&mut cols[1], |ui| {
                             for v in &w.publisher_sets {
-                                ui.selectable_value(
+                                let r = ui.selectable_value(
                                     &mut self.active_publisher,
                                     v.id.clone(),
                                     &v.title,
                                 );
+                                if let Some(payload) = r.dnd_release_payload::<Source>() {
+                                    drop = Some((
+                                        (*payload).clone(),
+                                        Destination::Publish(v.id.clone()),
+                                    ));
+                                }
                             }
                         });
                 });
+                if let Some((source, target)) = drop {
+                    self.organizer_drop(source, target);
+                }
                 ui.horizontal_wrapped(|ui| {
                     if ui.button("Salvar ponto como vista").clicked()
                         && let Some(v) = self
@@ -182,5 +250,185 @@ impl StudioApp {
                 });
             });
         self.organizer = open;
+    }
+}
+#[derive(Default)]
+pub(super) struct Preview {
+    key: String,
+    scale: f32,
+    pan: Vec2,
+}
+impl StudioApp {
+    pub(super) fn navigator_preview(&mut self, ui: &mut egui::Ui) {
+        egui::CollapsingHeader::new("Prévia do ponto de vista")
+            .show(ui, |ui| self.draw_preview(ui));
+    }
+    fn draw_preview(&mut self, ui: &mut egui::Ui) {
+        let Some(v) = self
+            .project
+            .workspace
+            .viewpoints
+            .iter()
+            .find(|v| v.id == self.active_viewpoint)
+        else {
+            return;
+        };
+        let segments: Vec<[[f64; 2]; 2]> = if v.kind == ViewpointKind::ThreeD {
+            let camera = &self.project.workspace.camera;
+            documentation::model_wireframe(&self.project)
+                .iter()
+                .filter_map(|e| {
+                    Some([
+                        camera.project(e.start, 400., 240.)?,
+                        camera.project(e.end, 400., 240.)?,
+                    ])
+                })
+                .collect()
+        } else {
+            documentation::render_viewpoint(&self.project, v)
+                .lines
+                .into_iter()
+                .map(|e| [[e.start[0], -e.start[1]], [e.end[0], -e.end[1]]])
+                .collect()
+        };
+        let (rect, r) = ui.allocate_exact_size(
+            egui::vec2(ui.available_width().max(80.), 136.),
+            Sense::click_and_drag(),
+        );
+        let painter = ui.painter().with_clip_rect(rect);
+        painter.rect_filled(rect, 2., Color32::from_rgb(33, 41, 48));
+        let preview = &mut self.nav_preview;
+        if preview.key != v.id || r.double_clicked() {
+            preview.key = v.id.clone();
+            preview.scale = 1.;
+            preview.pan = Vec2::ZERO;
+        }
+        if r.dragged() {
+            preview.pan += ui.input(|i| i.pointer.delta());
+        }
+        if r.hovered() {
+            let old = preview.scale;
+            preview.scale = (old
+                * (ui.input(|i| i.smooth_scroll_delta.y) * 0.005)
+                    .clamp(-2., 2.)
+                    .exp())
+            .clamp(0.15, 30.);
+            if let Some(pos) = r.hover_pos() {
+                let cursor = pos - rect.center();
+                preview.pan = cursor - (cursor - preview.pan) * (preview.scale / old);
+            }
+        }
+        if let Some(first) = segments.first() {
+            let mut low = first[0];
+            let mut high = low;
+            for p in segments.iter().flatten() {
+                for i in 0..2 {
+                    low[i] = low[i].min(p[i]);
+                    high[i] = high[i].max(p[i]);
+                }
+            }
+            let k = (f64::from(rect.width() - 12.) / (high[0] - low[0]).max(0.001))
+                .min(f64::from(rect.height() - 12.) / (high[1] - low[1]).max(0.001))
+                * f64::from(preview.scale);
+            let screen = |p: [f64; 2]| {
+                rect.center()
+                    + preview.pan
+                    + egui::vec2(
+                        ((p[0] - (low[0] + high[0]) / 2.) * k) as f32,
+                        ((p[1] - (low[1] + high[1]) / 2.) * k) as f32,
+                    )
+            };
+            for [a, b] in segments {
+                painter.line_segment([screen(a), screen(b)], Stroke::new(1., Color32::LIGHT_GRAY));
+            }
+        } else {
+            painter.text(
+                rect.center(),
+                egui::Align2::CENTER_CENTER,
+                "Vista sem geometria",
+                egui::FontId::proportional(12.),
+                Color32::LIGHT_GRAY,
+            );
+        }
+        r.on_hover_text("Arraste para deslocar a prévia, use a roda para ampliar ou dê dois cliques para enquadrar.");
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn drag_saved_view_to_sheet_and_sheet_to_publisher() {
+        let mut app = StudioApp::default();
+        let view = app
+            .project
+            .workspace
+            .save_view(
+                &app.active_viewpoint,
+                "Origem do teste".into(),
+                app.project.workspace.camera.clone(),
+            )
+            .unwrap();
+        app.sheet_number = "A-07".into();
+        app.sheet_name = "Folha do teste".into();
+        app.add_sheet();
+        app.publisher_name = "Publicação do teste".into();
+        app.add_publisher();
+        app.organizer = true;
+        let ctx = egui::Context::default();
+        let frame = |app: &mut StudioApp, events| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(1450., 940.))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        ui.label("Modelo");
+                    });
+                    app.organizer_window(ui.ctx());
+                },
+            );
+            output.textures_delta.clear();
+            output
+        };
+        let find = |out: &egui::FullOutput, label: &str| {
+            out.shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.text() == label => {
+                        Some(t.pos + t.galley.size() / 2.)
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("Item ausente: {label}"))
+        };
+        let drag = |app: &mut StudioApp, from: &str, to: &str| {
+            frame(app, vec![]);
+            let out = frame(app, vec![]);
+            let a = find(&out, from);
+            let b = find(&out, to);
+            let event = |pos, pressed| egui::Event::PointerButton {
+                pos,
+                pressed,
+                button: PointerButton::Primary,
+                modifiers: egui::Modifiers::NONE,
+            };
+            frame(app, vec![egui::Event::PointerMoved(a), event(a, true)]);
+            frame(app, vec![egui::Event::PointerMoved(a + egui::vec2(8., 0.))]);
+            frame(app, vec![egui::Event::PointerMoved(b)]);
+            frame(app, vec![event(b, false)]);
+        };
+        drag(&mut app, "Origem do teste", "A-07 · Folha do teste");
+        assert_eq!(
+            app.project.workspace.sheets[0].placements[0].saved_view_id,
+            view
+        );
+        drag(&mut app, "A-07 · Folha do teste", "Publicação do teste");
+        assert_eq!(
+            app.project.workspace.publisher_sets[0].items[0].source,
+            PublishSource::Sheet
+        );
+        app.project.validate().unwrap();
     }
 }

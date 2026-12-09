@@ -1,5 +1,6 @@
 mod author;
 mod cad;
+mod masters;
 mod organizer;
 mod plan;
 mod pull;
@@ -27,11 +28,15 @@ enum NavigatorTab {
 struct StudioApp {
     cad: cad::Cad,
     author: Option<author::Author>,
+    preserve_wall_body: bool,
     wall_editor: Option<civil_core::Wall>,
     building: String,
     building_name: String,
     building_origin: f64,
     nav_query: String,
+    master_selection: String,
+    master_edit: Option<civil_core::masters::MasterLayout>,
+    nav_preview: organizer::Preview,
     organizer: bool,
     org_point: String,
     folder_path: String,
@@ -80,11 +85,15 @@ impl Default for StudioApp {
             project,
             cad: Default::default(),
             author: None,
+            preserve_wall_body: false,
             wall_editor: None,
             building: String::new(),
             building_name: String::new(),
             building_origin: 0.,
             nav_query: String::new(),
+            master_selection: String::new(),
+            master_edit: None,
+            nav_preview: Default::default(),
             organizer: false,
             org_point: String::new(),
             folder_path: String::new(),
@@ -149,7 +158,10 @@ impl StudioApp {
         self.wall_editor = None;
         self.building.clear();
         self.nav_query.clear();
+        self.nav_preview = Default::default();
         self.organizer = false;
+        self.master_selection.clear();
+        self.master_edit = None;
         self.org_point.clear();
         self.folder_path.clear();
         self.cad = Default::default();
@@ -367,14 +379,22 @@ impl StudioApp {
             return;
         }
         let id = self.project.workspace.allocate_id("sheet");
-        self.project.workspace.sheets.push(Sheet::a3_landscape(
-            id.clone(),
-            number.to_owned(),
-            title.to_owned(),
-        ));
+        let mut sheet = Sheet::a3_landscape(id.clone(), number.to_owned(), title.to_owned());
+        if let Some(m) = self
+            .project
+            .workspace
+            .masters
+            .iter()
+            .find(|m| self.project.workspace.default_master.as_ref() == Some(&m.id))
+            && let Err(e) = m.fit_sheet(&mut sheet)
+        {
+            self.status = e;
+            return;
+        }
+        self.project.workspace.sheets.push(sheet);
         self.selected_sheet = id;
         self.preview_sheet = true;
-        self.status = "Prancha A3 criada. Adicione uma vista salva para preencher.".into();
+        self.status = "Prancha criada. Adicione uma vista salva para preencher.".into();
     }
 
     fn add_view_to_sheet(&mut self) {
@@ -402,22 +422,25 @@ impl StudioApp {
         };
         let count = sheet.placements.len();
         if count >= 4 {
-            self.status = "Limite inicial: quatro vistas por prancha A3".into();
+            self.status = "Os quatro quadros automáticos desta prancha estão ocupados".into();
             return;
         }
+        let sx = sheet.width_mm / 420.;
+        let sy = sheet.height_mm / 297.;
         let frame = SheetPlacement {
             id,
             saved_view_id: view_id,
-            x_mm: 18.0 + (count % 2) as f64 * 190.0,
-            y_mm: 22.0 + (count / 2) as f64 * 110.0,
-            width_mm: 178.0,
-            height_mm: 102.0,
+            x_mm: (18.0 + (count % 2) as f64 * 190.0) * sx,
+            y_mm: (22.0 + (count / 2) as f64 * 110.0) * sy,
+            width_mm: 178.0 * sx,
+            height_mm: 102.0 * sy,
         };
+        sheet.placements.push(frame);
         if let Err(err) = sheet.validate() {
+            sheet.placements.pop();
             self.status = format!("Prancha inválida: {err}");
             return;
         }
-        sheet.placements.push(frame);
         self.preview_sheet = true;
         self.status = "Vista vinculada à prancha. Prévia associativa atualizada.".into();
     }
@@ -915,11 +938,19 @@ impl StudioApp {
     }
 
     fn sheet_map(&mut self, ui: &mut egui::Ui) {
+        self.master_map(ui);
         ui.separator();
         egui::CollapsingHeader::new("Pranchas / Layouts")
             .default_open(true)
             .show(ui, |ui| {
-                ui.label("Nova prancha (A3 paisagem)");
+                let template = self
+                    .project
+                    .workspace
+                    .masters
+                    .iter()
+                    .find(|m| Some(&m.id) == self.project.workspace.default_master.as_ref())
+                    .map_or("A3 paisagem", |m| m.name.as_str());
+                ui.label(format!("Nova prancha · {template}"));
                 ui.text_edit_singleline(&mut self.sheet_number);
                 ui.text_edit_singleline(&mut self.sheet_name);
                 if ui.button("+ Criar prancha").clicked() {
@@ -1315,6 +1346,7 @@ impl StudioApp {
                     self.org_point = self.active_viewpoint.clone();
                 }
                 self.search_navigator(ui);
+                self.navigator_preview(ui);
                 ui.separator();
                 egui::ScrollArea::vertical()
                     .id_salt("navigator-scroll")
@@ -1372,6 +1404,31 @@ impl StudioApp {
             egui::FontId::proportional(12.0),
             Color32::BLACK,
         );
+        if let Some(m) = self.project.workspace.master_for(sheet) {
+            let at = |p: [f64; 2]| paper.min + egui::vec2(p[0] as f32 * scale, p[1] as f32 * scale);
+            for item in &m.items {
+                match item {
+                    civil_core::masters::MasterItem::Text {
+                        at: p,
+                        size_pt,
+                        text,
+                    } => {
+                        let font = (*size_pt as f32 / 2.83465 * scale).max(0.1);
+                        painter.text(
+                            at(*p),
+                            egui::Align2::LEFT_BOTTOM,
+                            civil_core::masters::field_text(text, &self.project, sheet),
+                            egui::FontId::proportional(font),
+                            Color32::BLACK,
+                        );
+                    }
+                    civil_core::masters::MasterItem::Line { start, end } => {
+                        painter
+                            .line_segment([at(*start), at(*end)], Stroke::new(1., Color32::BLACK));
+                    }
+                }
+            }
+        }
         for place in &sheet.placements {
             let bounds = Rect::from_min_size(
                 Pos2::new(
@@ -1862,6 +1919,7 @@ impl eframe::App for StudioApp {
                 self.draw_viewport(ui)
             }
         });
+        self.master_window(&ctx);
         self.organizer_window(&ctx);
         self.wall_editor_window(&ctx);
         self.project_info_window(&ctx);

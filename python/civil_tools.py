@@ -119,7 +119,10 @@ def validate_project(project: dict) -> None:
         if kind == "wall":
             if not valid_point(element.get("start")) or not valid_point(element.get("end")):
                 raise ValueError(f"Coordenadas da parede {eid} inválidas")
-            if math.dist(element["start"], element["end"]) < 0.01:
+            center = element.get("circle_center")
+            if center is not None and (not valid_point(center) or element["start"] != element["end"] or math.dist(center, element["start"]) <= 1e-7):
+                raise ValueError(f"Centro ou raio inválido na parede {eid}")
+            if center is None and math.dist(element["start"], element["end"]) < 0.01:
                 raise ValueError(f"Parede {eid} sem comprimento")
             dims = (element.get("thickness_m"), element.get("height_m"))
         elif kind == "slab":
