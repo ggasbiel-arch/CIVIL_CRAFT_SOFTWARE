@@ -333,6 +333,8 @@ pub struct PublisherSet {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Workspace {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub active_viewpoint: Option<String>,
     pub masters: Vec<crate::masters::MasterLayout>,
     pub default_master: Option<String>,
     pub folders: std::collections::BTreeMap<String, String>,
@@ -349,6 +351,7 @@ pub struct Workspace {
 impl Default for Workspace {
     fn default() -> Self {
         Self {
+            active_viewpoint: None,
             masters: vec![],
             default_master: None,
             folders: Default::default(),

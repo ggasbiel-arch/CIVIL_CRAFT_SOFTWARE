@@ -173,7 +173,7 @@ impl RectangleTool {
             error: String::new(),
         }
     }
-    fn restart(&mut self) {
+    pub(super) fn restart(&mut self) {
         self.phase = Draft::First;
         self.width.clear();
         self.depth.clear();
@@ -345,14 +345,17 @@ impl RectangleTool {
 }
 
 impl StudioApp {
-    pub(super) fn begin_rectangle(&mut self) {
+    pub(super) fn prepare_plan(&mut self) -> (String, String) {
+        self.author = None;
+        self.welcome_dismissed = true;
         let level = self.active_level.clone();
         let view = self
             .project
             .workspace
             .viewpoints
             .iter()
-            .find(|v| v.kind == ViewpointKind::FloorPlan && v.level_id.as_deref() == Some(&level))
+            .filter(|v| v.kind == ViewpointKind::FloorPlan && v.level_id.as_deref() == Some(&level))
+            .min_by_key(|v| v.id != self.active_viewpoint)
             .map(|v| v.id.clone())
             .unwrap_or_else(|| {
                 self.project.workspace.new_viewpoint(
@@ -361,13 +364,29 @@ impl StudioApp {
                     Some(level.clone()),
                 )
             });
-        self.activate_viewpoint(&view);
+        if self.active_viewpoint != view || self.preview_sheet {
+            self.activate_viewpoint(&view);
+        }
         self.cad.pull = None;
         self.cad.open = false;
         self.orbit_tool = false;
         self.drag_start = None;
         self.drag_end = None;
-        self.rectangle = Some(RectangleTool::new(level, view));
+        self.rectangle = None;
+        self.status = "Arraste com o botão do meio para mover. Use a roda para ampliar.".into();
+        (level, view)
+    }
+
+    pub(super) fn begin_rectangle(&mut self) {
+        let (level, view) = self.prepare_plan();
+        let mut tool = RectangleTool::new(level, view);
+        if let Some((id, cam)) = &self.plan_view
+            && id == &tool.view
+        {
+            tool.camera = *cam;
+            tool.fit = false;
+        }
+        self.rectangle = Some(tool);
     }
     pub(super) fn draw_rectangle_tool(&mut self, ui: &mut egui::Ui) -> bool {
         let Some(tool) = &mut self.rectangle else {
@@ -433,7 +452,10 @@ impl StudioApp {
                     }
                 }
                 apply = ui
-                    .add(egui::Button::new("Extrudar").fill(Color32::from_rgb(34, 105, 99)))
+                    .add(
+                        egui::Button::new(egui::RichText::new("Extrudar").color(Color32::WHITE))
+                            .fill(Color32::from_rgb(34, 105, 99)),
+                    )
                     .clicked()
                     || enter;
                 if ui
@@ -455,20 +477,6 @@ impl StudioApp {
             });
         }
         ui.horizontal_wrapped(|ui| {
-            if ui
-                .add_enabled(self.cad.history.can_undo(), egui::Button::new("Desfazer"))
-                .clicked()
-            {
-                tool.restart();
-                self.cad.step(&mut self.project, false);
-            }
-            if ui
-                .add_enabled(self.cad.history.can_redo(), egui::Button::new("Refazer"))
-                .clicked()
-            {
-                tool.restart();
-                self.cad.step(&mut self.project, true);
-            }
             if !matches!(tool.phase, Draft::First) && ui.button("Cancelar desenho").clicked() {
                 tool.restart();
             }
@@ -495,7 +503,7 @@ impl StudioApp {
             }
         }
         if !tool.error.is_empty() {
-            ui.colored_label(SNAP, &tool.error);
+            ui.colored_label(ui.visuals().error_fg_color, &tool.error);
         }
         ui.separator();
         let drawing = documentation::render_viewpoint(
@@ -503,6 +511,7 @@ impl StudioApp {
             &self.project.workspace.viewpoints[view_index],
         );
         tool.canvas(ui, &drawing);
+        self.plan_view = Some((tool.view.clone(), tool.camera));
         if let Some(s) = new_face {
             self.start_pull(Some(s));
             return true;
@@ -567,10 +576,44 @@ mod tests {
     use egui::{Event, Modifiers};
 
     #[test]
+    fn only_the_active_rectangle_tool_receives_plan_clicks() {
+        let ctx = egui::Context::default();
+        let mut app = StudioApp::default();
+        app.new_project();
+        let view = app.active_viewpoint.clone();
+
+        button(&ctx, &mut app, "Retângulo");
+        click(&ctx, &mut app, Pos2::new(500., 360.));
+        button(&ctx, &mut app, "Ferramentas");
+        button(&ctx, &mut app, "Retângulo com medidas");
+        assert!(app.author.is_none());
+        click(&ctx, &mut app, Pos2::new(520., 420.));
+        click(&ctx, &mut app, Pos2::new(680., 530.));
+        assert!(matches!(
+            app.rectangle.as_ref().unwrap().phase,
+            Draft::Review { .. }
+        ));
+        assert!(app.project.elements.is_empty());
+
+        button(&ctx, &mut app, "Retângulo");
+        assert!(app.rectangle.is_none());
+        assert_eq!(app.active_viewpoint, view);
+        click(&ctx, &mut app, Pos2::new(520., 420.));
+        assert!(app.project.elements.is_empty());
+        click(&ctx, &mut app, Pos2::new(680., 530.));
+        let [Element::Sketch(face)] = app.project.elements.as_slice() else {
+            panic!("O retângulo livre deve criar somente uma face");
+        };
+        assert_eq!(face.kind, civil_core::sketch::Kind::Face);
+        assert_eq!(face.level_id, app.active_level);
+    }
+
+    #[test]
     fn clicks_snap_dimensions_and_document_history() {
         let mut app = StudioApp::default();
         let ctx = egui::Context::default();
-        button(&ctx, &mut app, "Retângulo");
+        button(&ctx, &mut app, "Ferramentas");
+        button(&ctx, &mut app, "Retângulo com medidas");
         // Mouse positions are within the blank plan, well outside the tool strip.
         click(&ctx, &mut app, Pos2::new(420., 485.));
         click(&ctx, &mut app, Pos2::new(620., 335.));
@@ -679,7 +722,7 @@ mod tests {
         app.file_path = path.to_string_lossy().into_owned();
         app.save_project();
         app.new_project();
-        app.open_project();
+        app.open_from(&path);
         std::fs::remove_file(path).unwrap();
         assert_eq!(app.project, expected);
         let mut cut = app.project.workspace.viewpoints[0].clone();

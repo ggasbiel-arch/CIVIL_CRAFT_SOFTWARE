@@ -42,7 +42,7 @@ impl Mode {
             Self::Select => "Selecionar",
         }
     }
-    fn wall(self) -> bool {
+    pub(super) fn wall(self) -> bool {
         matches!(
             self,
             Self::Wall | Self::WallChain | Self::WallRect | Self::WallArc | Self::WallPolygon
@@ -69,6 +69,54 @@ pub(super) struct Author {
     height: f64,
     selection: Option<String>,
 }
+fn wall_choice(ui: &mut egui::Ui, mode: Mode, selected: bool) -> bool {
+    let (r, response) = ui.allocate_exact_size(egui::vec2(206., 35.), Sense::click());
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::Button, true, selected, mode.label())
+    });
+    let p = ui.painter();
+    let color = Color32::from_rgb(20, 81, 78);
+    if response.hovered() || selected || response.has_focus() {
+        p.rect_filled(r, 5., ui.visuals().selection.bg_fill);
+    }
+    let at = |x, y| r.left_center() + egui::vec2(x, y);
+    let points = match mode {
+        Mode::Wall => vec![at(9., 7.), at(36., -7.)],
+        Mode::WallChain => vec![at(9., 7.), at(9., -7.), at(25., -7.), at(35., 4.)],
+        Mode::WallRect => vec![
+            at(9., 7.),
+            at(9., -7.),
+            at(36., -7.),
+            at(36., 7.),
+            at(9., 7.),
+        ],
+        Mode::WallArc => (0..=20)
+            .map(|i| {
+                let a = std::f32::consts::PI * i as f32 / 20.;
+                at(22. + 13. * a.cos(), 7. - 15. * a.sin())
+            })
+            .collect(),
+        _ => vec![
+            at(9., 7.),
+            at(14., -7.),
+            at(26., -7.),
+            at(36., 4.),
+            at(9., 7.),
+        ],
+    };
+    p.add(egui::Shape::line(points, Stroke::new(3., color)));
+    p.text(
+        at(48., 0.),
+        egui::Align2::LEFT_CENTER,
+        mode.label(),
+        egui::FontId::proportional(14.),
+        color,
+    );
+    response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .clicked()
+}
+
 fn rect_points(a: Point, b: Point) -> Vec<Point> {
     vec![a, [b[0], a[1]], b, [a[0], b[1]]]
 }
@@ -80,6 +128,72 @@ fn segment_distance(p: Point, a: Point, b: Point) -> f64 {
     sketch::distance(p, [a[0] + t * dx, a[1] + t * dy])
 }
 impl Author {
+    pub(super) fn frame_drawing(&mut self) {
+        self.fit = true;
+    }
+
+    pub(super) fn mode(&self) -> Mode {
+        self.mode
+    }
+
+    pub(super) fn reset_after_history(&mut self) {
+        self.clear_points();
+        self.selection = None;
+    }
+
+    fn change_tool(&mut self, mode: Mode) {
+        if self.mode == mode {
+            return;
+        }
+        self.mode = mode;
+        self.clear_points();
+        self.coordinate.clear();
+        if mode == Mode::Arc && self.construction == Construction::Tangent {
+            self.construction = Construction::Three;
+        }
+        if mode.wall() && self.plane != Plane::XY {
+            self.plane = Plane::XY;
+            self.fit = true;
+            self.selection = None;
+        }
+    }
+
+    fn next_gesture(&self) -> &'static str {
+        let n = self.points.len();
+        match self.mode {
+            Mode::Select => "Clique em um elemento para selecioná-lo.",
+            Mode::Rect | Mode::WallRect if n == 0 => "Clique no primeiro canto.",
+            Mode::Rect | Mode::WallRect => "Clique no canto oposto.",
+            Mode::Arc | Mode::WallArc => match self.construction {
+                Construction::Tangent if !self.solutions.is_empty() => {
+                    "Clique no círculo desejado."
+                }
+                Construction::Tangent => match self.constraints.len() {
+                    0 => "Clique na primeira borda ou ponto de tangência.",
+                    1 => "Clique na segunda borda ou ponto de tangência.",
+                    _ => "Clique na terceira borda ou ponto de tangência.",
+                },
+                Construction::Center if n == 0 => "Clique no centro.",
+                Construction::Center if n == 1 => "Clique para definir o raio.",
+                Construction::Circumference if n < 3 => [
+                    "Clique no início da circunferência.",
+                    "Marque outro ponto da circunferência.",
+                    "Marque o terceiro ponto.",
+                ][n],
+                Construction::Three if n == 0 => "Clique no início do arco.",
+                Construction::Three if n == 1 => "Clique onde o arco deve passar.",
+                _ => "Clique para definir o fim do arco.",
+            },
+            Mode::Wall | Mode::WallChain if n == 0 => "Clique onde a parede começa.",
+            Mode::Wall | Mode::WallChain => "Clique onde a parede termina.",
+            _ if n == 0 => "Clique no primeiro ponto.",
+            Mode::WallPolygon | Mode::Face | Mode::Line if n >= 3 => {
+                "Clique no próximo ponto ou feche o contorno."
+            }
+            _ => "Clique no próximo ponto.",
+        }
+    }
+
     fn make(&self, id: String, kind: Kind, points: Vec<Point>) -> Element {
         Element::Sketch(Sketch {
             id,
@@ -235,6 +349,16 @@ impl Author {
             .replace_and_insert(&mut app.project, replacement, items)?;
         app.project.workspace.next_id = next;
         self.selection = selected;
+        app.status = match self.mode {
+            Mode::WallRect => "Recinto criado. Clique em Modelo 3D para conferir as paredes.",
+            mode if mode.wall() => {
+                "Parede criada. Use Editar parede para mudar as medidas ou inserir um vão."
+            }
+            Mode::Rect | Mode::Face => "Face criada. Clique em Puxar para dar volume.",
+            Mode::Arc => "Arco criado.",
+            _ => "Linha criada. Pressione Esc para encerrar a sequência.",
+        }
+        .into();
         if keep {
             self.points.push(p);
         } else {
@@ -246,26 +370,84 @@ impl Author {
         let mut close = false;
         let mut pull = None;
         ui.horizontal_wrapped(|ui| {
-            for m in [
-                Mode::Select,
-                Mode::Line,
-                Mode::Arc,
-                Mode::Face,
-                Mode::Rect,
-                Mode::Wall,
-                Mode::WallChain,
-                Mode::WallRect,
-                Mode::WallArc,
-                Mode::WallPolygon,
-            ] {
-                if ui.selectable_value(&mut self.mode, m, m.label()).clicked() {
+            ui.set_min_height(27.);
+            ui.strong(self.mode.label());
+            ui.separator();
+            ui.label(self.next_gesture());
+            if self.points.len() >= 3
+                && matches!(self.mode, Mode::Face | Mode::Line | Mode::WallPolygon)
+                && ui.button("Fechar contorno").clicked()
+                && let Err(error) = self.add(app, self.points[0])
+            {
+                app.status = error;
+            }
+            if !self.points.is_empty() || !self.constraints.is_empty() {
+                let label = if matches!(self.mode, Mode::Line | Mode::WallChain) {
+                    "Terminar sequência"
+                } else {
+                    "Cancelar traçado"
+                };
+                if ui.button(label).on_hover_text("Esc").clicked() {
                     self.clear_points();
-                    if m == Mode::Arc && self.construction == Construction::Tangent {
-                        self.construction = Construction::Three;
+                }
+            }
+            if self.mode.wall() {
+                ui.menu_button("Forma da parede", |ui| {
+                    for mode in [
+                        Mode::Wall,
+                        Mode::WallChain,
+                        Mode::WallRect,
+                        Mode::WallArc,
+                        Mode::WallPolygon,
+                    ] {
+                        if wall_choice(ui, mode, self.mode == mode) {
+                            self.change_tool(mode);
+                            ui.close();
+                        }
                     }
-                    if m.wall() {
-                        self.plane = Plane::XY;
+                });
+            }
+            let sel = self
+                .selection
+                .as_ref()
+                .and_then(|id| app.project.elements.iter().find(|e| e.id() == id));
+            if let Some(e) = sel {
+                ui.separator();
+                ui.strong(match e {
+                    Element::Wall(_) => "Parede selecionada",
+                    Element::Sketch(s) if s.kind == Kind::Face => "Face selecionada",
+                    Element::Sketch(s) if s.kind == Kind::Arc => "Arco selecionado",
+                    Element::Sketch(_) => "Linha selecionada",
+                    _ => "Elemento selecionado",
+                });
+                match e {
+                    Element::Wall(w) => {
+                        if ui.button("Editar parede").clicked() {
+                            app.wall_editor = Some(w.clone());
+                        }
                     }
+                    Element::Sketch(s)
+                        if s.kind == Kind::Face && ui.button("Puxar face em 3D").clicked() =>
+                    {
+                        pull = Some(s.clone());
+                    }
+                    _ => {}
+                }
+            }
+            if self.mode == Mode::Select
+                && let Some(id) = self.selection.clone()
+                && ui
+                    .button("Excluir")
+                    .on_hover_text("Excluir o elemento selecionado")
+                    .clicked()
+            {
+                match app
+                    .cad
+                    .history
+                    .edit_element(&mut app.project, Some(&id), None)
+                {
+                    Ok(()) => self.selection = None,
+                    Err(e) => app.status = e,
                 }
             }
         });
@@ -301,161 +483,94 @@ impl Author {
                 }
             });
         }
-        ui.horizontal_wrapped(|ui| {
-            if !self.mode.wall() {
-                ui.label("Plano");
-                for (axis, name) in [(Plane::XY, "XY"), (Plane::XZ, "XZ"), (Plane::YZ, "YZ")] {
-                    if ui.selectable_value(&mut self.plane, axis, name).changed() {
+        if self.mode != Mode::Select || self.plane != Plane::XY || self.offset != 0. {
+            ui.collapsing("Medidas e plano de desenho", |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    if !self.mode.wall() {
+                        ui.label("Plano");
+                        for (axis, name) in [
+                            (Plane::XY, "Horizontal"),
+                            (Plane::XZ, "Frontal"),
+                            (Plane::YZ, "Lateral"),
+                        ] {
+                            if ui.selectable_value(&mut self.plane, axis, name).changed() {
+                                self.clear_points();
+                                self.fit = true;
+                                self.selection = None;
+                            }
+                        }
+                    }
+                    if ui
+                        .add(
+                            egui::DragValue::new(&mut self.offset)
+                                .prefix("Deslocamento ")
+                                .suffix(" m")
+                                .speed(0.05),
+                        )
+                        .changed()
+                    {
                         self.clear_points();
-                        self.fit = true;
-                        self.selection = None;
                     }
-                }
-            }
-            if ui
-                .add(
-                    egui::DragValue::new(&mut self.offset)
-                        .prefix("Deslocamento ")
-                        .suffix(" m")
-                        .speed(0.05),
-                )
-                .changed()
-            {
-                self.clear_points();
-            }
-            if self.mode.wall() {
-                ui.add(
-                    egui::DragValue::new(&mut self.thickness)
-                        .prefix("Espessura ")
-                        .range(0.01..=20.)
-                        .speed(0.01)
-                        .suffix(" m"),
-                );
-                ui.add(
-                    egui::DragValue::new(&mut self.height)
-                        .prefix("Altura ")
-                        .range(0.01..=1000.)
-                        .speed(0.05)
-                        .suffix(" m"),
-                );
-            }
-            for (name, f, ok) in [
-                ("Desfazer", false, app.cad.history.can_undo()),
-                ("Refazer", true, app.cad.history.can_redo()),
-            ] {
-                if ui.add_enabled(ok, egui::Button::new(name)).clicked() {
-                    app.cad.step(&mut app.project, f);
-                    self.clear_points();
-                    self.selection = None;
-                }
-            }
-            if (!self.points.is_empty() || !self.constraints.is_empty())
-                && ui.button("Encerrar traçado").clicked()
-            {
-                self.clear_points();
-            }
-            if ui.button("Concluir desenho").clicked() {
-                close = true;
-            }
-        });
-        if self.mode != Mode::Select {
-            ui.horizontal_wrapped(|ui| {
-                ui.label("Ponto (m)");
-                let edit = ui.add(
-                    egui::TextEdit::singleline(&mut self.coordinate)
-                        .desired_width(130.)
-                        .hint_text("Ex.: 4,50 ; 3,00"),
-                );
-                if ui.button("Inserir ponto").clicked()
-                    || (edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
-                {
-                    match self
-                        .coordinate
-                        .split_once(';')
-                        .and_then(|(a, b)| {
-                            Some([
-                                a.trim().replace(',', ".").parse::<f64>().ok()?,
-                                b.trim().replace(',', ".").parse::<f64>().ok()?,
-                            ])
-                        })
-                        .filter(|p| p.iter().all(|v| v.is_finite() && v.abs() <= 1e7))
-                    {
-                        Some(p) => match self.add(app, p) {
-                            Ok(()) => self.coordinate.clear(),
-                            Err(e) => app.status = e,
-                        },
-                        None => {
-                            app.status = "Separe as duas coordenadas por ponto e vírgula.".into()
+                    if self.mode.wall() {
+                        ui.add(
+                            egui::DragValue::new(&mut self.thickness)
+                                .prefix("Espessura ")
+                                .range(0.01..=20.)
+                                .speed(0.01)
+                                .suffix(" m"),
+                        );
+                        ui.add(
+                            egui::DragValue::new(&mut self.height)
+                                .prefix("Altura ")
+                                .range(0.01..=1000.)
+                                .speed(0.05)
+                                .suffix(" m"),
+                        );
+                    }
+                });
+                if self.mode != Mode::Select {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label("Ponto (m)");
+                        let edit = ui.add(
+                            egui::TextEdit::singleline(&mut self.coordinate)
+                                .desired_width(130.)
+                                .hint_text("Ex.: 4,50 ; 3,00"),
+                        );
+                        if ui.button("Inserir ponto").clicked()
+                            || (edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
+                        {
+                            match self
+                                .coordinate
+                                .split_once(';')
+                                .and_then(|(a, b)| {
+                                    Some([
+                                        a.trim().replace(',', ".").parse::<f64>().ok()?,
+                                        b.trim().replace(',', ".").parse::<f64>().ok()?,
+                                    ])
+                                })
+                                .filter(|p| p.iter().all(|v| v.is_finite() && v.abs() <= 1e7))
+                            {
+                                Some(p) => match self.add(app, p) {
+                                    Ok(()) => self.coordinate.clear(),
+                                    Err(e) => app.status = e,
+                                },
+                                None => {
+                                    app.status =
+                                        "Separe as duas coordenadas por ponto e vírgula.".into()
+                                }
+                            }
                         }
-                    }
+                    });
                 }
             });
         }
-        let sel = self
-            .selection
-            .as_ref()
-            .and_then(|id| app.project.elements.iter().find(|e| e.id() == id));
-        if let Some(e) = sel {
-            ui.horizontal_wrapped(|ui| {
-                ui.label(format!("Selecionado · {}", e.id()));
-                match e {
-                    Element::Wall(w) => {
-                        if ui.button("Editar parede").clicked() {
-                            app.wall_editor = Some(w.clone());
-                        }
-                    }
-                    Element::Sketch(s)
-                        if s.kind == Kind::Face && ui.button("Puxar face em 3D").clicked() =>
-                    {
-                        pull = Some(s.clone());
-                    }
-                    _ => {}
-                }
-            });
-        }
-        if self.mode == Mode::Select
-            && let Some(id) = self.selection.clone()
-            && ui.button("Excluir elemento selecionado").clicked()
-        {
-            match app
-                .cad
-                .history
-                .edit_element(&mut app.project, Some(&id), None)
-            {
-                Ok(()) => self.selection = None,
-                Err(e) => app.status = e,
-            }
-        }
-        let hint = match self.mode {
-            Mode::Arc | Mode::WallArc if self.construction == Construction::Circumference => {
-                "Marque três pontos da circunferência. Para um arco, o quarto clique define a direção final."
-            }
-            Mode::WallArc if self.construction == Construction::Tangent => {
-                if self.solutions.is_empty() {
-                    "Clique em três referências: uma borda reta ou um ponto. Alt força um ponto livre."
-                } else {
-                    "Clique na circunferência que deseja usar."
-                }
-            }
-            Mode::Arc | Mode::WallArc if self.construction == Construction::Center => {
-                "Marque o centro, um ponto do raio e, para um arco, sua direção final."
-            }
-            Mode::Arc | Mode::WallArc => "Clique no início, em um ponto do arco e no fim.",
-            Mode::Line | Mode::Face | Mode::WallPolygon => {
-                "Clique nos vértices. Volte ao início para fechar a face."
-            }
-            Mode::Rect | Mode::WallRect => "Clique em dois cantos opostos.",
-            Mode::Select => "Clique no contorno ou no interior de uma face.",
-            _ => "Clique no início e no fim da parede.",
-        };
-        ui.label(hint);
         let view = app
             .project
             .workspace
             .viewpoints
             .iter()
             .find(|v| v.id == self.view)
-            .unwrap();
+            .expect("a vista de desenho é validada ao ativar a ferramenta");
         let mut drawing = if self.plane == Plane::XY {
             documentation::render_viewpoint(&app.project, view)
         } else {
@@ -464,12 +579,18 @@ impl Author {
                 lines: vec![],
             }
         };
-        drawing.lines.retain(|l| {
-            !app.project
-                .elements
-                .iter()
-                .any(|e| matches!(e,Element::Sketch(s) if s.id==l.element_id))
-        });
+        let sketch_ids: std::collections::HashSet<_> = app
+            .project
+            .elements
+            .iter()
+            .filter_map(|e| match e {
+                Element::Sketch(s) => Some(s.id.as_str()),
+                _ => None,
+            })
+            .collect();
+        drawing
+            .lines
+            .retain(|l| !sketch_ids.contains(l.element_id.as_str()));
         let shapes: Vec<_> = app
             .project
             .elements
@@ -511,12 +632,21 @@ impl Author {
             self.camera
                 .zoom(r, pos, ui.input(|i| i.smooth_scroll_delta.y));
         }
+        let response = response.on_hover_cursor(if self.mode == Mode::Select {
+            egui::CursorIcon::Default
+        } else {
+            egui::CursorIcon::Crosshair
+        });
         let painter = ui.painter().with_clip_rect(r);
         painter.rect_filled(r, 0., Color32::from_rgb(24, 30, 35));
         self.camera.grid(r, &painter);
         let screen = |p| self.camera.screen(r, p);
         let mut inside = None;
         for s in shapes.iter().filter(|s| s.kind == Kind::Face) {
+            let mut mesh = egui::Mesh::default();
+            for &point in &s.points {
+                mesh.colored_vertex(screen(point), Color32::from_rgb(51, 82, 91));
+            }
             for tri in sketch::triangles(&s.points).unwrap_or_default() {
                 let pts = tri.map(|i| screen(s.points[i]));
                 if let Some(pos) = response.hover_pos() {
@@ -532,11 +662,62 @@ impl Author {
                         inside = Some(s.id.clone());
                     }
                 }
-                painter.add(egui::Shape::convex_polygon(
-                    pts.to_vec(),
-                    Color32::from_rgb(51, 82, 91),
+                mesh.add_triangle(tri[0] as u32, tri[1] as u32, tri[2] as u32);
+            }
+            painter.add(egui::Shape::mesh(mesh));
+        }
+        // Each wall strip is a closed convex contour emitted by the floor-plan renderer.
+        // Paint the same contour used by the document, including openings and intersections.
+        let wall_ids: std::collections::HashSet<_> = app
+            .project
+            .elements
+            .iter()
+            .filter_map(|e| {
+                if let Element::Wall(w) = e {
+                    Some(w.id.as_str())
+                } else {
+                    None
+                }
+            })
+            .collect();
+        let mut outline = Vec::new();
+        for line in drawing
+            .lines
+            .iter()
+            .filter(|l| wall_ids.contains(l.element_id.as_str()))
+        {
+            outline.push(screen(line.start));
+            if outline.first() != Some(&screen(line.end)) {
+                continue;
+            }
+            if outline.len() >= 3 {
+                let mut shape = egui::epaint::PathShape::convex_polygon(
+                    std::mem::take(&mut outline),
+                    Color32::from_rgb(85, 103, 111),
                     Stroke::NONE,
-                ));
+                );
+                if let Some(pos) = response.hover_pos()
+                    && shape
+                        .points
+                        .iter()
+                        .zip(shape.points.iter().cycle().skip(1))
+                        .fold(false, |inside, (a, b)| {
+                            inside
+                                ^ ((a.y > pos.y) != (b.y > pos.y)
+                                    && pos.x < (b.x - a.x) * (pos.y - a.y) / (b.y - a.y) + a.x)
+                        })
+                {
+                    inside = Some(line.element_id.clone());
+                    if self.mode == Mode::Select {
+                        shape.fill = Color32::from_rgb(89, 133, 145);
+                    }
+                }
+                if self.selection.as_deref() == Some(line.element_id.as_str()) {
+                    shape.fill = Color32::from_rgb(132, 113, 72);
+                }
+                painter.add(shape);
+            } else {
+                outline.clear();
             }
         }
         let active = Color32::from_rgb(79, 211, 184);
@@ -656,10 +837,63 @@ impl Author {
                 path = rect_points(path[0], point);
                 path.push(path[0]);
             }
+            if self.mode.wall() && self.mode != Mode::WallPolygon {
+                let width = (self.thickness * self.camera.scale) as f32;
+                for pair in path.windows(2) {
+                    painter.line_segment(
+                        [screen(pair[0]), screen(pair[1])],
+                        Stroke::new(width.max(1.), Color32::from_rgb(47, 99, 95)),
+                    );
+                }
+            }
             for pair in path.windows(2) {
                 painter.line_segment([screen(pair[0]), screen(pair[1])], Stroke::new(2., active));
             }
-            if vertex.is_some() {
+            if self.mode != Mode::Select {
+                for &fixed in &self.points {
+                    painter.circle_filled(screen(fixed), 3., active);
+                }
+                let close = self.points.len() >= 3
+                    && self.points.first() == Some(&point)
+                    && matches!(
+                        self.mode,
+                        Mode::Line | Mode::Face | Mode::WallPolygon | Mode::WallChain
+                    );
+                if close {
+                    painter.circle_stroke(screen(point), 8., Stroke::new(2., active));
+                }
+                let caption = if close {
+                    Some("Fechar contorno".to_owned())
+                } else if let Some(&last) = self.points.last() {
+                    if matches!(self.mode, Mode::Rect | Mode::WallRect) {
+                        Some(format!(
+                            "{:.2} × {:.2} m",
+                            (point[0] - last[0]).abs(),
+                            (point[1] - last[1]).abs()
+                        ))
+                    } else if !matches!(self.mode, Mode::Arc | Mode::WallArc) {
+                        Some(format!("{:.2} m", sketch::distance(last, point)))
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+                if let Some(text) = caption {
+                    let label = painter.layout_no_wrap(
+                        text.replace('.', ","),
+                        egui::FontId::proportional(13.),
+                        Color32::WHITE,
+                    );
+                    let size = label.size() + egui::vec2(12., 6.);
+                    let x = (pos.x + 14.).min(r.right() - size.x).max(r.left());
+                    let y = (pos.y + 16.).min(r.bottom() - size.y).max(r.top());
+                    let box_rect = Rect::from_min_size(Pos2::new(x, y), size);
+                    painter.rect_filled(box_rect, 4., Color32::from_rgb(32, 64, 64));
+                    painter.galley(box_rect.min + egui::vec2(6., 3.), label, Color32::WHITE);
+                }
+            }
+            if self.mode != Mode::Select && vertex.is_some() && !ui.input(|i| i.modifiers.alt) {
                 painter.circle_stroke(screen(point), 5., Stroke::new(2., Color32::GOLD));
             }
             if response.clicked_by(PointerButton::Primary) {
@@ -698,8 +932,16 @@ impl Author {
             }
             ui.ctx().request_repaint();
         }
-        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-            self.clear_points();
+        if !ui.ctx().egui_wants_keyboard_input() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            if self.points.is_empty() && self.constraints.is_empty() {
+                self.change_tool(Mode::Select);
+                self.selection = None;
+            } else {
+                self.clear_points();
+            }
+        }
+        if self.plane == Plane::XY {
+            app.plan_view = Some((self.view.clone(), self.camera));
         }
         if let Some(d) = pull {
             app.start_pull(None);
@@ -729,8 +971,21 @@ impl Author {
 }
 impl StudioApp {
     pub(super) fn begin_author(&mut self, mode: Mode) {
-        self.begin_rectangle();
-        let tool = self.rectangle.take().unwrap();
+        if let Some(a) = &mut self.author
+            && a.view == self.active_viewpoint
+            && a.level == self.active_level
+            && !self.preview_sheet
+        {
+            self.status = "Use a roda para ampliar e o botão do meio para mover.".into();
+            a.change_tool(mode);
+            return;
+        }
+        let (level, view) = self.prepare_plan();
+        let camera = self
+            .plan_view
+            .as_ref()
+            .filter(|(id, _)| id == &view)
+            .map(|(_, cam)| *cam);
         self.author = Some(Author {
             mode,
             construction: Construction::Three,
@@ -741,14 +996,14 @@ impl StudioApp {
             solutions: vec![],
             plane: Plane::XY,
             offset: 0.,
-            level: tool.level,
-            view: tool.view,
+            level,
+            view,
             points: vec![],
-            camera: PlanView {
+            camera: camera.unwrap_or(PlanView {
                 center: [0.; 2],
                 scale: 50.,
-            },
-            fit: true,
+            }),
+            fit: camera.is_none(),
             coordinate: String::new(),
             thickness: 0.15,
             height: 2.8,
@@ -862,9 +1117,7 @@ impl StudioApp {
         });
     }
     pub(super) fn search_navigator(&mut self, ui: &mut egui::Ui) {
-        ui.add(
-            egui::TextEdit::singleline(&mut self.nav_query).hint_text("Buscar em todos os mapas"),
-        );
+        ui.add(egui::TextEdit::singleline(&mut self.nav_query).hint_text("Buscar no projeto…"));
         let q = self.nav_query.trim().to_lowercase();
         if q.is_empty() {
             return;
@@ -897,7 +1150,13 @@ impl StudioApp {
             ),
         ] {
             for (id, title) in items {
-                if title.to_lowercase().contains(&q) || id.to_lowercase().contains(&q) {
+                if title.to_lowercase().contains(&q)
+                    || id.to_lowercase().contains(&q)
+                    || (kind == "Prancha"
+                        && w.sheets
+                            .iter()
+                            .any(|s| &s.id == id && s.number.to_lowercase().contains(&q)))
+                {
                     found.push((kind, id.clone(), title.clone()));
                 }
             }
@@ -1101,12 +1360,64 @@ mod tests {
     use super::*;
     use crate::cad::tests::{button, click, frame};
     use egui::{Event, Key, Modifiers};
+
+    #[test]
+    fn welcome_wall_opens_the_editor_from_a_3d_click() {
+        let ctx = egui::Context::default();
+        studio::theme(&ctx);
+        let mut app = StudioApp::default();
+        app.new_project();
+        frame(&ctx, &mut app, vec![]);
+        let output = frame(&ctx, &mut app, vec![]);
+        let card = output
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.text() == "Parede" && text.pos.y > 200. => {
+                    Some(text.pos + text.galley.size() * 0.5)
+                }
+                _ => None,
+            })
+            .expect("Cartão de parede na área inicial");
+        click(&ctx, &mut app, card);
+        assert!(
+            app.author
+                .as_ref()
+                .is_some_and(|tool| tool.mode == Mode::Wall)
+        );
+        frame(
+            &ctx,
+            &mut app,
+            vec![Event::PointerMoved(Pos2::new(490., 430.))],
+        );
+        click(&ctx, &mut app, Pos2::new(490., 430.));
+        click(&ctx, &mut app, Pos2::new(780., 430.));
+        let [Element::Wall(wall)] = app.project.elements.as_slice() else {
+            panic!("A parede deve ser criada em dois cliques");
+        };
+        let id = wall.id.clone();
+        button(&ctx, &mut app, "Modelo 3D");
+        let output = frame(&ctx, &mut app, vec![]);
+        let canvas = output
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Rect(path) if path.fill == Color32::from_rgb(25, 30, 37) => {
+                    Some(path.rect)
+                }
+                _ => None,
+            })
+            .expect("Vista 3D enquadrada na única parede");
+        click(&ctx, &mut app, canvas.center());
+        button(&ctx, &mut app, "Editar parede");
+        assert_eq!(app.wall_editor.unwrap().id, id);
+    }
+
     #[test]
     fn desktop_draw_face_lift_save_and_restore() {
         let ctx = egui::Context::default();
         let mut app = StudioApp::default();
-        button(&ctx, &mut app, "Desenhar");
-        button(&ctx, &mut app, "Retângulo livre");
+        button(&ctx, &mut app, "Retângulo");
         click(&ctx, &mut app, Pos2::new(430., 490.));
         click(&ctx, &mut app, Pos2::new(650., 350.));
         let Element::Sketch(s) = &app.project.elements[0] else {
@@ -1159,7 +1470,7 @@ mod tests {
         let saved = app.project.clone();
         app.save_project();
         app.new_project();
-        app.open_project();
+        app.open_from(&path);
         assert_eq!(saved, app.project);
         std::fs::remove_file(path).unwrap();
     }
@@ -1174,6 +1485,7 @@ mod tests {
         app.add_story();
         assert_eq!(app.project.level_elevation(&app.active_level), 43.2);
         button(&ctx, &mut app, "Parede");
+        button(&ctx, &mut app, "Forma da parede");
         button(&ctx, &mut app, "Recinto");
         click(&ctx, &mut app, Pos2::new(420., 475.));
         click(&ctx, &mut app, Pos2::new(620., 340.));
@@ -1191,6 +1503,7 @@ mod tests {
         let ctx = egui::Context::default();
         let mut app = StudioApp::default();
         button(&ctx, &mut app, "Parede");
+        button(&ctx, &mut app, "Forma da parede");
         button(&ctx, &mut app, "Parede curva");
         button(&ctx, &mut app, "Centro e raio");
         button(&ctx, &mut app, "Círculo completo");
