@@ -254,7 +254,8 @@ mod tests {
     fn draw_pull_cancel_commit_and_resize_through_viewport() {
         let ctx = egui::Context::default();
         let mut app = StudioApp::default();
-        button(&ctx, &mut app, "Retângulo");
+        button(&ctx, &mut app, "Ferramentas");
+        button(&ctx, &mut app, "Retângulo com medidas");
         click(&ctx, &mut app, Pos2::new(420., 485.));
         click(&ctx, &mut app, Pos2::new(620., 335.));
         frame(&ctx, &mut app, vec![key(Key::P, true)]);

@@ -1,6 +1,11 @@
 mod author;
 mod cad;
+mod files;
+mod studio;
+mod toolbar;
+use files::DocumentAction;
 mod masters;
+mod navigator;
 mod organizer;
 mod plan;
 mod pull;
@@ -34,6 +39,7 @@ struct StudioApp {
     building_name: String,
     building_origin: f64,
     nav_query: String,
+    navigator_visible: bool,
     master_selection: String,
     master_edit: Option<civil_core::masters::MasterLayout>,
     nav_preview: organizer::Preview,
@@ -41,6 +47,11 @@ struct StudioApp {
     org_point: String,
     folder_path: String,
     rectangle: Option<plan::RectangleTool>,
+    plan_view: Option<(String, plan::PlanView)>,
+    saved_snapshot: Project,
+    pending_document: Option<DocumentAction>,
+    allow_close: bool,
+    welcome_dismissed: bool,
     project: Project,
     file_path: String,
     status: String,
@@ -54,6 +65,7 @@ struct StudioApp {
     sheet_number: String,
     preview_sheet: bool,
     active_publisher: String,
+    show_markers: bool,
     selected_markers: Vec<String>,
     drag_start: Option<Pos2>,
     drag_end: Option<Pos2>,
@@ -82,6 +94,11 @@ impl Default for StudioApp {
             .map(|v| v.id.clone())
             .unwrap_or_default();
         Self {
+            saved_snapshot: project.clone(),
+            pending_document: None,
+            allow_close: false,
+            welcome_dismissed: false,
+            plan_view: None,
             project,
             cad: Default::default(),
             author: None,
@@ -91,6 +108,7 @@ impl Default for StudioApp {
             building_name: String::new(),
             building_origin: 0.,
             nav_query: String::new(),
+            navigator_visible: true,
             master_selection: String::new(),
             master_edit: None,
             nav_preview: Default::default(),
@@ -98,9 +116,8 @@ impl Default for StudioApp {
             org_point: String::new(),
             folder_path: String::new(),
             rectangle: None,
-            file_path: "meu_projeto.bim.json".into(),
-            status: "Projeto novo. Use Arquivo > Informações do projeto para cadastrar os dados."
-                .into(),
+            file_path: String::new(),
+            status: "Escolha uma ferramenta para começar.".into(),
             tab: NavigatorTab::ProjectMap,
             active_level: "P0".into(),
             active_viewpoint,
@@ -111,6 +128,7 @@ impl Default for StudioApp {
             sheet_number: "A-01".into(),
             preview_sheet: false,
             active_publisher: String::new(),
+            show_markers: false,
             selected_markers: Vec::new(),
             drag_start: None,
             drag_end: None,
@@ -137,17 +155,22 @@ impl StudioApp {
             // Projects saved with the original schema had no navigator section.
             project.workspace = Workspace::new_project(&project.levels);
         }
-        self.active_level = project
-            .levels
-            .first()
-            .map(|l| l.id.clone())
-            .unwrap_or_default();
-        self.active_viewpoint = project
+        let active = project
             .workspace
             .viewpoints
-            .first()
-            .map(|v| v.id.clone())
+            .iter()
+            .find(|v| Some(&v.id) == project.workspace.active_viewpoint.as_ref())
+            .or_else(|| project.workspace.viewpoints.first());
+        self.active_level = active
+            .and_then(|v| v.level_id.clone())
+            .or_else(|| project.levels.first().map(|l| l.id.clone()))
             .unwrap_or_default();
+        self.active_viewpoint = active.map(|v| v.id.clone()).unwrap_or_default();
+        self.saved_view_name = active.map(|v| v.title.clone()).unwrap_or_default();
+        self.project_info_open = false;
+        self.custom_key.clear();
+        self.custom_value.clear();
+        self.tab = NavigatorTab::ProjectMap;
         self.active_publisher.clear();
         self.selected_markers.clear();
         self.selected_view.clear();
@@ -166,44 +189,20 @@ impl StudioApp {
         self.folder_path.clear();
         self.cad = Default::default();
         self.rectangle = None;
+        self.plan_view = None;
+        self.welcome_dismissed = false;
+        self.orbit_tool = false;
+        self.drag_start = None;
+        self.drag_end = None;
+        self.saved_snapshot = project.clone();
         self.project = project;
     }
 
     fn new_project(&mut self) {
         self.replace_project(Project::default());
-        self.status = "Novo projeto vazio criado".into();
-    }
-
-    fn save_project(&mut self) {
-        let result = self
-            .project
-            .validate()
-            .and_then(|_| serde_json::to_string_pretty(&self.project).map_err(|e| e.to_string()))
-            .and_then(|text| fs::write(self.file_path.trim(), text).map_err(|e| e.to_string()));
-        self.status = match result {
-            Ok(()) => format!("Projeto salvo: {}", self.file_path.trim()),
-            Err(err) => format!("Erro ao salvar projeto: {err}"),
-        };
-    }
-
-    fn open_project(&mut self) {
-        let result = fs::read_to_string(self.file_path.trim())
-            .map_err(|e| e.to_string())
-            .and_then(|text| serde_json::from_str::<Project>(&text).map_err(|e| e.to_string()))
-            .and_then(|mut project| {
-                if project.workspace.viewpoints.is_empty() {
-                    project.workspace = Workspace::new_project(&project.levels);
-                }
-                project.validate()?;
-                Ok(project)
-            });
-        match result {
-            Ok(project) => {
-                self.replace_project(project);
-                self.status = format!("Projeto aberto: {}", self.file_path.trim());
-            }
-            Err(err) => self.status = format!("Erro ao abrir projeto: {err}"),
-        }
+        self.file_path.clear();
+        self.switch_canvas(ViewpointKind::FloorPlan);
+        self.status = "Escolha uma ferramenta para começar.".into();
     }
 
     fn add_story(&mut self) {
@@ -280,7 +279,7 @@ impl StudioApp {
                 z,
             ];
         }
-        self.active_viewpoint = id;
+        self.activate_viewpoint(&id);
         self.viewpoint_name.clear();
         self.status = format!("Ponto de vista criado: {title}");
     }
@@ -296,12 +295,25 @@ impl StudioApp {
             self.cad.pull = None;
             self.author = None;
             self.active_viewpoint = id.to_owned();
+            self.project.workspace.active_viewpoint = Some(id.to_owned());
+            self.saved_view_name = item.title.clone();
+            self.drag_start = None;
+            self.drag_end = None;
+            self.rectangle = None;
+            self.orbit_tool = false;
+            self.cad.open = false;
             self.preview_sheet = false;
             self.project.workspace.camera = item.camera.clone();
             if let Some(level) = &item.level_id {
                 self.active_level = level.clone();
             }
-            self.status = format!("Ponto de vista: {}", item.title);
+            self.status = match item.kind {
+                ViewpointKind::ThreeD => {
+                    "Arraste com o botão direito para girar o modelo e use a roda para ampliar."
+                        .into()
+                }
+                _ => format!("Vista aberta · {}", item.title),
+            };
         }
     }
 
@@ -349,9 +361,14 @@ impl StudioApp {
             }
             self.project.workspace.camera = view.camera.clone();
             self.active_viewpoint = view.viewpoint_id.clone();
+            self.project.workspace.active_viewpoint = Some(view.viewpoint_id.clone());
+            self.saved_view_name = view.title.clone();
+            self.rectangle = None;
+            self.cad.open = false;
+            self.orbit_tool = false;
             self.selected_view = id.into();
             self.preview_sheet = false;
-            self.status = format!("Cena restaurada: {}", view.title);
+            self.status = format!("Vista aberta · {}", view.title);
         }
     }
 
@@ -392,6 +409,16 @@ impl StudioApp {
             return;
         }
         self.project.workspace.sheets.push(sheet);
+        self.sheet_number = (1..)
+            .map(|i| format!("A-{i:02}"))
+            .find(|candidate| {
+                self.project
+                    .workspace
+                    .sheets
+                    .iter()
+                    .all(|s| &s.number != candidate)
+            })
+            .unwrap();
         self.selected_sheet = id;
         self.preview_sheet = true;
         self.status = "Prancha criada. Adicione uma vista salva para preencher.".into();
@@ -420,20 +447,36 @@ impl StudioApp {
             self.status = "Crie ou selecione uma prancha".into();
             return;
         };
-        let count = sheet.placements.len();
-        if count >= 4 {
-            self.status = "Os quatro quadros automáticos desta prancha estão ocupados".into();
-            return;
-        }
         let sx = sheet.width_mm / 420.;
         let sy = sheet.height_mm / 297.;
+        let width_mm = 178.0 * sx;
+        let height_mm = 102.0 * sy;
+        let available = (0..4)
+            .map(|slot| {
+                (
+                    (18.0 + (slot % 2) as f64 * 190.0) * sx,
+                    (22.0 + (slot / 2) as f64 * 110.0) * sy,
+                )
+            })
+            .find(|&(x, y)| {
+                sheet.placements.iter().all(|other| {
+                    other.x_mm + other.width_mm <= x
+                        || x + width_mm <= other.x_mm
+                        || other.y_mm + other.height_mm <= y
+                        || y + height_mm <= other.y_mm
+                })
+            });
+        let Some((x_mm, y_mm)) = available else {
+            self.status = "Os quatro quadros automáticos desta prancha estão ocupados".into();
+            return;
+        };
         let frame = SheetPlacement {
             id,
             saved_view_id: view_id,
-            x_mm: (18.0 + (count % 2) as f64 * 190.0) * sx,
-            y_mm: (22.0 + (count / 2) as f64 * 110.0) * sy,
-            width_mm: 178.0 * sx,
-            height_mm: 102.0 * sy,
+            x_mm,
+            y_mm,
+            width_mm,
+            height_mm,
         };
         sheet.placements.push(frame);
         if let Err(err) = sheet.validate() {
@@ -442,7 +485,7 @@ impl StudioApp {
             return;
         }
         self.preview_sheet = true;
-        self.status = "Vista vinculada à prancha. Prévia associativa atualizada.".into();
+        self.status = "Vista inserida. Confira o desenho na prancha.".into();
     }
 
     fn export_selected_sheet(&mut self) {
@@ -458,11 +501,6 @@ impl StudioApp {
         };
         match documentation::export_sheet_pdf(&self.project, sheet) {
             Ok(bytes) => {
-                let dir = PathBuf::from(self.publisher_dir.trim());
-                if let Err(err) = fs::create_dir_all(&dir) {
-                    self.status = format!("Erro ao criar diretório: {err}");
-                    return;
-                }
                 let safe_name: String = sheet
                     .number
                     .chars()
@@ -474,7 +512,17 @@ impl StudioApp {
                         }
                     })
                     .collect();
-                let path = dir.join(format!("Prancha_{safe_name}.pdf"));
+                let path = match files::choose_path(
+                    files::Dialog::SavePdf,
+                    &format!("Prancha_{safe_name}.pdf"),
+                ) {
+                    Ok(Some(path)) => path,
+                    Ok(None) => return,
+                    Err(err) => {
+                        self.status = err;
+                        return;
+                    }
+                };
                 match fs::write(&path, bytes) {
                     Ok(()) => self.status = format!("PDF vetorial exportado: {}", path.display()),
                     Err(err) => self.status = format!("Erro ao exportar PDF: {err}"),
@@ -527,7 +575,7 @@ impl StudioApp {
                 .any(|v| v.id == source_id),
         };
         if !exists {
-            self.status = "Selecione primeiro uma vista ou tabela na aba Vistas e Tabelas".into();
+            self.status = "Escolha uma vista, tabela ou prancha para publicar.".into();
             return;
         }
         let id = self.project.workspace.allocate_id("item");
@@ -548,7 +596,7 @@ impl StudioApp {
                     PublishSource::Sheet => PublishFormat::Pdf,
                 },
             });
-            self.status = "Item vinculado ao conjunto publicador".into();
+            self.status = "Item adicionado ao conjunto.".into();
         } else {
             self.status = "Crie ou selecione um conjunto publicador".into();
         }
@@ -645,436 +693,16 @@ impl StudioApp {
                 }
             }
         }
-        self.status = format!("{count} arquivo(s) exportado(s) para {}", dest.display());
-    }
-
-    fn project_map(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Mapa do Projeto");
-        ui.small("Pavimentos e pontos de vista");
-        ui.separator();
-        egui::CollapsingHeader::new("Pavimentos")
-            .default_open(true)
-            .show(ui, |ui| {
-                let levels = self
-                    .project
-                    .levels
-                    .iter()
-                    .map(|l| {
-                        let building = self.project.level_buildings.get(&l.id);
-                        let base = building
-                            .and_then(|name| self.project.buildings.get(name))
-                            .copied()
-                            .unwrap_or(0.);
-                        (
-                            l.id.clone(),
-                            format!("{} ({:.2} m)", l.name, l.elevation_m - base),
-                        )
-                    })
-                    .collect();
-                let mut groups = self.project.level_buildings.clone();
-                for l in &self.project.levels {
-                    groups
-                        .entry(l.id.clone())
-                        .or_insert_with(|| "Níveis globais".into());
-                }
-                if let Some(id) = organizer::tree(ui, levels, &groups, &self.active_level) {
-                    self.active_level = id.clone();
-                    if let Some(view) = self
-                        .project
-                        .workspace
-                        .viewpoints
-                        .iter()
-                        .find(|v| {
-                            v.kind == ViewpointKind::FloorPlan && v.level_id.as_ref() == Some(&id)
-                        })
-                        .map(|v| v.id.clone())
-                    {
-                        self.activate_viewpoint(&view);
-                    }
-                }
-                ui.separator();
-                self.building_controls(ui);
-                ui.label("Novo pavimento");
-                ui.text_edit_singleline(&mut self.story_name);
-                ui.horizontal(|ui| {
-                    ui.label("Cota (m)");
-                    ui.add(egui::DragValue::new(&mut self.story_elevation).speed(0.1));
-                });
-                if ui.button("+ Criar pavimento").clicked() {
-                    self.add_story();
-                }
-            });
-        ui.separator();
-        egui::CollapsingHeader::new("Pontos de vista")
-            .default_open(true)
-            .show(ui, |ui| {
-                for kind in [
-                    ViewpointKind::ThreeD,
-                    ViewpointKind::FloorPlan,
-                    ViewpointKind::Section,
-                    ViewpointKind::Elevation,
-                    ViewpointKind::Detail,
-                ] {
-                    let points: Vec<_> = self
-                        .project
-                        .workspace
-                        .viewpoints
-                        .iter()
-                        .filter(|v| v.kind == kind)
-                        .map(|v| (v.id.clone(), v.title.clone()))
-                        .collect();
-                    egui::CollapsingHeader::new(kind.label())
-                        .default_open(true)
-                        .show(ui, |ui| {
-                            for (id, title) in points {
-                                if ui
-                                    .selectable_label(self.active_viewpoint == id, title)
-                                    .clicked()
-                                {
-                                    self.activate_viewpoint(&id);
-                                }
-                            }
-                        });
-                }
-                ui.separator();
-                if let Some(view) = self
-                    .project
-                    .workspace
-                    .viewpoints
-                    .iter_mut()
-                    .find(|v| v.id == self.active_viewpoint)
-                    && matches!(view.kind, ViewpointKind::Section | ViewpointKind::Elevation)
-                {
-                    ui.separator();
-                    ui.label("Plano de corte / direção de elevação");
-                    ui.horizontal(|ui| {
-                        ui.label("X (m)");
-                        ui.add(egui::DragValue::new(&mut view.marker[0]).speed(0.1));
-                        ui.label("Y (m)");
-                        ui.add(egui::DragValue::new(&mut view.marker[1]).speed(0.1));
-                    });
-                    ui.horizontal(|ui| {
-                        ui.label("Orientação (°)");
-                        ui.add(egui::DragValue::new(&mut view.camera.yaw_deg).speed(1.0));
-                    });
-                }
-                ui.text_edit_singleline(&mut self.viewpoint_name);
-                ui.horizontal_wrapped(|ui| {
-                    if ui.button("+ 3D").clicked() {
-                        self.add_viewpoint(ViewpointKind::ThreeD);
-                    }
-                    if ui.button("+ Corte").clicked() {
-                        self.add_viewpoint(ViewpointKind::Section);
-                    }
-                    if ui.button("+ Elevação").clicked() {
-                        self.add_viewpoint(ViewpointKind::Elevation);
-                    }
-                    if ui.button("+ Detalhe").clicked() {
-                        self.add_viewpoint(ViewpointKind::Detail);
-                    }
-                    if ui.button("+ Planta").clicked() {
-                        self.add_viewpoint(ViewpointKind::FloorPlan);
-                    }
-                });
-            });
-        ui.separator();
-        ui.small("Cortes, elevações e plantas geram linhas dos elementos gravados. Ainda sem ocultação de arestas.");
-    }
-
-    fn saved_views_map(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Vistas e Tabelas");
-        ui.separator();
-        ui.label("Salvar a câmera atual como vista");
-        ui.text_edit_singleline(&mut self.saved_view_name);
-        if ui.button("Salvar vista atual").clicked() {
-            self.capture_saved_view();
-        }
-        egui::CollapsingHeader::new("Vistas salvas")
-            .default_open(true)
-            .show(ui, |ui| {
-                let views: Vec<_> = self
-                    .project
-                    .workspace
-                    .saved_views
-                    .iter()
-                    .map(|v| (v.id.clone(), v.title.clone()))
-                    .collect();
-                if let Some(id) = organizer::tree(
-                    ui,
-                    views,
-                    &self.project.workspace.folders,
-                    &self.selected_view,
-                ) {
-                    self.activate_saved_view(&id);
-                }
-            });
-        if let Some(view) = self
-            .project
-            .workspace
-            .saved_views
-            .iter_mut()
-            .find(|v| v.id == self.selected_view)
-        {
-            ui.separator();
-            ui.label("Definições da vista");
-            ui.label("Nome");
-            ui.text_edit_singleline(&mut view.title);
-            ui.label("Escala física da vista (ex.: 1:50 ou 1:100)");
-            ui.text_edit_singleline(&mut view.scale);
-            if let Err(err) = PrintScale::parse(&view.scale) {
-                ui.colored_label(
-                    Color32::from_rgb(231, 144, 104),
-                    format!("Escala inválida: {err}"),
-                );
-            }
-            ui.separator();
-            ui.strong("Representação técnica");
-            egui::ComboBox::from_id_salt("graphic_preset")
-                .selected_text(view.graphics.preset.label())
-                .show_ui(ui, |ui| {
-                    for preset in [
-                        GraphicPreset::Technical,
-                        GraphicPreset::Monochrome,
-                        GraphicPreset::Conceptual,
-                    ] {
-                        ui.selectable_value(&mut view.graphics.preset, preset, preset.label());
-                    }
-                });
-            ui.horizontal(|ui| {
-                ui.label("Espessura da pena (mm)");
-                ui.add(
-                    egui::DragValue::new(&mut view.graphics.line_width_mm)
-                        .range(0.05..=2.0)
-                        .speed(0.01),
-                );
-            });
-            egui::ComboBox::from_id_salt("hatch_preset")
-                .selected_text(view.graphics.hatch.label())
-                .show_ui(ui, |ui| {
-                    for hatch in [
-                        HatchPattern::None,
-                        HatchPattern::Diagonal,
-                        HatchPattern::Cross,
-                    ] {
-                        ui.selectable_value(&mut view.graphics.hatch, hatch, hatch.label());
-                    }
-                });
-            ui.horizontal(|ui| {
-                ui.label("Espaçamento de hachura (mm)");
-                ui.add(
-                    egui::DragValue::new(&mut view.graphics.hatch_spacing_mm)
-                        .range(0.3..=20.0)
-                        .speed(0.1),
-                );
-            });
-            ui.checkbox(
-                &mut view.graphics.auto_dimensions,
-                "Cotas automáticas (medidas reais)",
-            );
-            ui.checkbox(
-                &mut view.graphics.hide_occluded_edges,
-                "Ocultar arestas atrás dos elementos (experimental)",
-            );
-            ui.small("A ocultação é amostrada e vale para 3D/elevações de geometria prismática.");
-            ui.label("Combinação de camadas");
-            ui.text_edit_singleline(&mut view.layer_preset);
-            ui.label("Observações");
-            ui.text_edit_multiline(&mut view.notes);
-        }
-        ui.separator();
-        egui::CollapsingHeader::new("Tabelas")
-            .default_open(true)
-            .show(ui, |ui| {
-                let schedules: Vec<_> = self
-                    .project
-                    .workspace
-                    .schedules
-                    .iter()
-                    .map(|s| (s.id.clone(), s.title.clone(), s.kind))
-                    .collect();
-                for (id, title, kind) in schedules {
-                    if ui
-                        .selectable_label(
-                            self.selected_schedule == id,
-                            format!("{} · {}", title, kind.label()),
-                        )
-                        .clicked()
-                    {
-                        self.selected_schedule = id;
-                    }
-                }
-                ui.separator();
-                ui.label("Nova tabela");
-                ui.text_edit_singleline(&mut self.schedule_name);
-                egui::ComboBox::from_id_salt("schedule_kind")
-                    .selected_text(self.schedule_kind.label())
-                    .show_ui(ui, |ui| {
-                        for kind in [
-                            ScheduleKind::Levels,
-                            ScheduleKind::Elements,
-                            ScheduleKind::Walls,
-                            ScheduleKind::Views,
-                        ] {
-                            ui.selectable_value(&mut self.schedule_kind, kind, kind.label());
-                        }
-                    });
-                if ui.button("+ Criar tabela").clicked() {
-                    self.add_schedule();
-                }
-            });
-        if let Some(table) = self
-            .project
-            .workspace
-            .schedules
-            .iter()
-            .find(|s| s.id == self.selected_schedule)
-        {
-            ui.separator();
-            ui.strong(format!("Prévia: {}", table.title));
-            for line in schedule_csv(&self.project, table.kind).lines().take(9) {
-                ui.small(line);
-            }
-        }
-    }
-
-    fn sheet_map(&mut self, ui: &mut egui::Ui) {
-        self.master_map(ui);
-        ui.separator();
-        egui::CollapsingHeader::new("Pranchas / Layouts")
-            .default_open(true)
-            .show(ui, |ui| {
-                let template = self
-                    .project
-                    .workspace
-                    .masters
-                    .iter()
-                    .find(|m| Some(&m.id) == self.project.workspace.default_master.as_ref())
-                    .map_or("A3 paisagem", |m| m.name.as_str());
-                ui.label(format!("Nova prancha · {template}"));
-                ui.text_edit_singleline(&mut self.sheet_number);
-                ui.text_edit_singleline(&mut self.sheet_name);
-                if ui.button("+ Criar prancha").clicked() {
-                    self.add_sheet();
-                }
-                let sheets: Vec<_> = self
-                    .project
-                    .workspace
-                    .sheets
-                    .iter()
-                    .map(|s| (s.id.clone(), s.number.clone(), s.title.clone()))
-                    .collect();
-                if let Some(id) = organizer::tree(
-                    ui,
-                    sheets
-                        .into_iter()
-                        .map(|(id, n, t)| (id, format!("{n} · {t}")))
-                        .collect(),
-                    &self.project.workspace.folders,
-                    &self.selected_sheet,
-                ) {
-                    self.selected_sheet = id;
-                    self.preview_sheet = true;
-                }
-                if !self.selected_sheet.is_empty() {
-                    if let Some(sheet) = self
-                        .project
-                        .workspace
-                        .sheets
-                        .iter()
-                        .find(|s| s.id == self.selected_sheet)
-                    {
-                        ui.label(format!("{} vista(s) vinculada(s)", sheet.placements.len()));
-                        for place in &sheet.placements {
-                            if let Some(view) = self
-                                .project
-                                .workspace
-                                .saved_views
-                                .iter()
-                                .find(|v| v.id == place.saved_view_id)
-                            {
-                                ui.small(format!("• {}", view.title));
-                            }
-                        }
-                    }
-                    if ui.button("Adicionar vista selecionada à prancha").clicked() {
-                        self.add_view_to_sheet();
-                    }
-                    if ui.button("Pré-visualizar prancha").clicked() {
-                        self.preview_sheet = true;
-                    }
-                    if ui.button("Exportar prancha PDF").clicked() {
-                        self.export_selected_sheet();
-                    }
-                }
-            });
-    }
-
-    fn publisher_map(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Conjuntos Publicadores");
-        ui.separator();
-        ui.text_edit_singleline(&mut self.publisher_name);
-        if ui.button("+ Novo conjunto").clicked() {
-            self.add_publisher();
-        }
-        let sets: Vec<_> = self
-            .project
-            .workspace
-            .publisher_sets
-            .iter()
-            .map(|s| (s.id.clone(), s.title.clone()))
-            .collect();
-        for (id, title) in sets {
-            if ui
-                .selectable_label(self.active_publisher == id, title)
-                .clicked()
-            {
-                self.active_publisher = id;
-            }
-        }
-        if self.active_publisher.is_empty() {
-            return;
-        }
-        ui.separator();
-        if ui.button("Adicionar vista selecionada").clicked() {
-            self.append_publisher_item(PublishSource::SavedView);
-        }
-        if ui.button("Adicionar tabela selecionada").clicked() {
-            self.append_publisher_item(PublishSource::Schedule);
-        }
-        if ui.button("Adicionar prancha selecionada").clicked() {
-            self.append_publisher_item(PublishSource::Sheet);
-        }
-        if let Some(set) = self
-            .project
-            .workspace
-            .publisher_sets
-            .iter()
-            .find(|s| s.id == self.active_publisher)
-        {
-            ui.strong(format!("Itens de {}", set.title));
-            for item in &set.items {
-                let label = match item.source {
-                    PublishSource::SavedView => "Vista (JSON)",
-                    PublishSource::Schedule => "Tabela (CSV)",
-                    PublishSource::Sheet => "Prancha (PDF)",
-                };
-                ui.label(format!("{} · {}", label, item.source_id));
-            }
-        }
-        ui.separator();
-        ui.label("Diretório de publicação");
-        ui.text_edit_singleline(&mut self.publisher_dir);
-        if ui.button("Publicar conjunto").clicked() {
-            self.publish_active_set();
-        }
-        ui.small("Exporta vistas JSON, tabelas CSV e pranchas com desenhos 2D/3D vetoriais em PDF. IFC e documentação executiva ainda pendentes.");
+        let folder = std::path::absolute(&dest).unwrap_or(dest);
+        self.status = format!("{count} arquivo(s) exportado(s) para {}", folder.display());
     }
 
     fn project_info_window(&mut self, ctx: &egui::Context) {
         if !self.project_info_open {
             return;
         }
-        egui::Window::new("Arquivo / Informações do Projeto")
+        egui::Window::new("Informações do projeto")
+            .vscroll(true)
             .open(&mut self.project_info_open)
             .default_width(480.0)
             .resizable(true)
@@ -1099,263 +727,42 @@ impl StudioApp {
                 ui.label("Descrição");
                 ui.text_edit_multiline(&mut info.description);
                 ui.separator();
-                ui.heading("Campos personalizados");
-                let entries: Vec<_> = info
-                    .custom
-                    .iter()
-                    .map(|(k, v)| (k.clone(), v.clone()))
-                    .collect();
-                for (key, value) in entries {
-                    ui.horizontal(|ui| {
-                        ui.label(format!("{key}: {value}"));
-                        if ui.small_button("Excluir").clicked() {
-                            info.custom.remove(&key);
-                        }
-                    });
-                }
-                ui.horizontal(|ui| {
-                    ui.text_edit_singleline(&mut self.custom_key);
-                    ui.text_edit_singleline(&mut self.custom_value);
-                    if ui.button("Adicionar").clicked() && !self.custom_key.trim().is_empty() {
-                        info.custom
-                            .insert(self.custom_key.trim().to_owned(), self.custom_value.clone());
-                        self.custom_key.clear();
-                        self.custom_value.clear();
-                    }
-                });
-                ui.small("As informações são gravadas no arquivo do projeto ao clicar em Salvar.");
-            });
-    }
-
-    fn help_window(&mut self, ctx: &egui::Context) {
-        if !self.help_open {
-            return;
-        }
-        egui::Window::new("Guia de Trabalho CIVIL CRAFT")
-            .open(&mut self.help_open)
-            .default_width(610.0)
-            .resizable(true)
-            .show(ctx,|ui|{
-                egui::ScrollArea::vertical().show(ui,|ui|{
-                    ui.heading("Guia original CIVIL CRAFT · documentação");
-                    ui.small("Este guia descreve os comandos implementados no software; não reproduz documentos da Graphisoft.");
-                    ui.separator();
-                    egui::CollapsingHeader::new("01 · Câmeras e seleção").default_open(true)
-                        .show(ui,|ui|{
-                            ui.label("Escolha Ortogonal, Perspectiva ou Dois pontos na barra superior.");
-                            ui.label("Órbita: Shift+botão do meio, botão direito, ou O + arraste esquerdo.");
-                            ui.label("Pan: arraste com o botão do meio. Zoom: roda.");
-                            ui.label("Seleção da esquerda à direita exige inclusão total; sentido contrário seleciona cruzamentos.");
-                        });
-                    egui::CollapsingHeader::new("02 · Mapa do projeto").show(ui,|ui|{
-                        ui.label("Na aba Projeto crie níveis, cotas de pavimento, plantas, cortes, elevações e vistas 3D.");
-                        ui.label("Em cortes e elevações, configure a posição X/Y e a orientação no Mapa do Projeto.");
-                        ui.small("Plantas, elevações e cortes são derivados dos elementos do modelo.");
-                    });
-                    egui::CollapsingHeader::new("03 · Vistas salvas e estilos gráficos")
-                        .show(ui,|ui|{
-                            ui.label("Selecione um ponto de vista, defina a câmera e clique Salvar vista.");
-                            ui.label("Configure escala 1:N, espessura de linha, aparência, hachura, cotas e ocultação experimental de arestas por vista.");
-                            ui.label("Para cotas, o valor vem de geometria existente; não é texto digitado na prancha.");
-                        });
-                    egui::CollapsingHeader::new("04 · Pranchas e impressão em escala")
-                        .show(ui,|ui|{
-                            ui.label("Na aba Vistas/Tabelas crie uma prancha A3, selecione uma vista e associe-a.");
-                            ui.label("As plantas/cortes/elevações usam a escala 1:N na exportação; se não couberem no quadro, a publicação será recusada.");
-                            ui.label("Vistas 3D recebem etiqueta SEM ESCALA e são ajustadas ao quadro.");
-                            ui.label("Use Pré-visualizar prancha para conferir proporções, hachuras e cotas.");
-                        });
-                    egui::CollapsingHeader::new("05 · Conjuntos Publicadores").show(ui,|ui|{
-                        ui.label("Crie um conjunto, vincule vistas, tabelas ou pranchas e selecione o diretório de saída.");
-                        ui.label("O exportador gera PDF vetorial para pranchas, CSV para tabelas e JSON para definições de vistas.");
-                    });
-                    egui::CollapsingHeader::new("06 · Informações do projeto").show(ui,|ui|{
-                        ui.label("Arquivo → Informações do Projeto para código, cliente, endereço, responsável, fase e revisão.");
-                        ui.label("Salve o arquivo do projeto para preservar estes dados, vistas e pranchas.");
-                    });
-                    ui.separator();
-                    ui.strong("Limitações desta etapa");
-                    ui.label("Sem kernel CAD B-Rep, sem linework exato para geometria complexa, sem padrão ABNT completo.");
-                    ui.label("A ocultação de linhas é aproximada para sólidos prismáticos; não é compatível com desenhos executivos.");
-                    ui.label("Use Desenhar para linhas, arcos e faces. Parede abre a modelagem por pavimento.");
-                });
-            });
-    }
-
-    fn top_bar(&mut self, root: &mut egui::Ui) {
-        if !root.ctx().egui_wants_keyboard_input()
-            && root.input(|i| i.modifiers.is_none() && i.key_pressed(egui::Key::P))
-            && self.cad.pull.is_none()
-        {
-            self.activate_pull();
-        }
-        egui::Panel::top("main_menus").show(root, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.strong("CIVIL CRAFT · Projeto 2");
-                ui.separator();
-                ui.menu_button("Arquivo", |ui| {
-                    if ui.button("Novo projeto").clicked() {
-                        self.new_project();
-                        ui.close();
-                    }
-                    if ui.button("Abrir projeto").clicked() {
-                        self.open_project();
-                        ui.close();
-                    }
-                    if ui.button("Salvar projeto").clicked() {
-                        self.save_project();
-                        ui.close();
-                    }
-                    ui.separator();
-                    if ui.button("Informações do projeto...").clicked() {
-                        self.project_info_open = true;
-                        ui.close();
-                    }
-                });
-                if ui
-                    .selectable_label(self.author.is_some(), "Desenhar")
-                    .on_hover_text("Linhas, arcos, faces, retângulos e paredes")
-                    .clicked()
-                {
-                    self.begin_author(author::Mode::Line);
-                }
-                if ui.button("Parede").clicked() {
-                    self.begin_author(author::Mode::Wall);
-                }
-                if ui
-                    .selectable_label(self.rectangle.is_some(), "Retângulo")
-                    .on_hover_text("Desenhar um retângulo na planta do pavimento ativo")
-                    .clicked()
-                {
-                    if self.rectangle.is_some() {
-                        self.rectangle = None;
-                    } else {
-                        self.begin_rectangle();
-                    }
-                }
-                if ui
-                    .selectable_label(self.cad.pull.is_some(), "Empurrar/Puxar")
-                    .on_hover_text("P · deslocar uma face em 3D")
-                    .clicked()
-                {
-                    if self.cad.pull.is_some() {
-                        self.cad.pull = None;
-                    } else {
-                        self.activate_pull();
-                    }
-                }
-                if ui
-                    .button("Perfil numérico")
-                    .on_hover_text("Criar ou editar um sólido a partir de um perfil convexo")
-                    .clicked()
-                {
-                    self.rectangle = None;
-                    self.cad.pull = None;
-                    self.author = None;
-                    self.cad.open = true;
-                    if (self.preview_sheet
-                        || !self.project.workspace.viewpoints.iter().any(|v| {
-                            v.id == self.active_viewpoint && v.kind == ViewpointKind::ThreeD
-                        }))
-                        && let Some(id) = self
-                            .project
-                            .workspace
-                            .viewpoints
-                            .iter()
-                            .find(|v| v.kind == ViewpointKind::ThreeD)
-                            .map(|v| v.id.clone())
-                    {
-                        self.activate_viewpoint(&id);
-                    }
-                }
-                if ui.button("Salvar vista").clicked() {
-                    self.capture_saved_view();
-                }
-                ui.menu_button("Ajuda", |ui| {
-                    if ui.button("Guia de trabalho CIVIL CRAFT...").clicked() {
-                        self.help_open = true;
-                        ui.close();
-                    }
-                });
-                ui.separator();
-                if self.rectangle.is_some() {
-                    if ui.button("Enquadrar planta").clicked()
-                        && let Some(tool) = &mut self.rectangle
-                    {
-                        tool.fit = true;
-                    }
-                    return;
-                }
-                if self.cad.pull.is_some() {
-                    for (label, forward, enabled) in [
-                        ("Desfazer", false, self.cad.history.can_undo()),
-                        ("Refazer", true, self.cad.history.can_redo()),
-                    ] {
-                        if ui.add_enabled(enabled, egui::Button::new(label)).clicked() {
-                            self.cad.pull = Some(Default::default());
-                            self.cad.step(&mut self.project, forward);
-                        }
-                    }
-                }
-                ui.label("Câmera");
-                let camera = &mut self.project.workspace.camera;
-                egui::ComboBox::from_id_salt("projection_mode")
-                    .selected_text(camera.projection.label())
-                    .show_ui(ui, |ui| {
-                        for mode in [
-                            ProjectionMode::Orthographic,
-                            ProjectionMode::Perspective,
-                            ProjectionMode::TwoPoint,
-                        ] {
-                            if ui
-                                .selectable_value(&mut camera.projection, mode, mode.label())
-                                .clicked()
-                                && mode == ProjectionMode::TwoPoint
-                            {
-                                camera.pitch_deg = 0.0;
+                ui.collapsing("Campos personalizados", |ui| {
+                    let entries: Vec<_> = info
+                        .custom
+                        .iter()
+                        .map(|(k, v)| (k.clone(), v.clone()))
+                        .collect();
+                    for (key, value) in entries {
+                        ui.horizontal(|ui| {
+                            ui.label(format!("{key}: {value}"));
+                            if ui.small_button("Excluir").clicked() {
+                                info.custom.remove(&key);
                             }
+                        });
+                    }
+                    ui.horizontal(|ui| {
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.custom_key)
+                                .hint_text("Nome do campo")
+                                .desired_width(125.),
+                        );
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.custom_value)
+                                .hint_text("Valor")
+                                .desired_width(165.),
+                        );
+                        if ui.button("Adicionar").clicked() && !self.custom_key.trim().is_empty() {
+                            info.custom.insert(
+                                self.custom_key.trim().to_owned(),
+                                self.custom_value.clone(),
+                            );
+                            self.custom_key.clear();
+                            self.custom_value.clear();
                         }
                     });
-                if ui.button("Enquadrar").clicked() {
-                    *camera = Camera::default();
-                }
-                if ui
-                    .toggle_value(&mut self.orbit_tool, "Orbitar [O]")
-                    .changed()
-                {
-                    self.cad.pull = None;
-                }
-            });
-        });
-    }
-
-    fn navigator(&mut self, root: &mut egui::Ui) {
-        egui::Panel::left("navigator")
-            .resizable(true)
-            .default_size(295.0)
-            .size_range(235.0..=480.0)
-            .show(root, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    ui.selectable_value(&mut self.tab, NavigatorTab::ProjectMap, "Projeto");
-                    ui.selectable_value(&mut self.tab, NavigatorTab::SavedViews, "Vistas/Tabelas");
-                    ui.selectable_value(&mut self.tab, NavigatorTab::Layouts, "Pranchas");
-                    ui.selectable_value(&mut self.tab, NavigatorTab::Publisher, "Publicador");
                 });
-                if ui.button("Organizar documentação").clicked() {
-                    self.organizer = true;
-                    self.org_point = self.active_viewpoint.clone();
-                }
-                self.search_navigator(ui);
-                self.navigator_preview(ui);
-                ui.separator();
-                egui::ScrollArea::vertical()
-                    .id_salt("navigator-scroll")
-                    .show(ui, |ui| match self.tab {
-                        NavigatorTab::Layouts => self.sheet_map(ui),
-                        NavigatorTab::ProjectMap => self.project_map(ui),
-                        NavigatorTab::SavedViews => self.saved_views_map(ui),
-                        NavigatorTab::Publisher => self.publisher_map(ui),
-                    });
+                ui.small("Salve o projeto para guardar estas informações.");
             });
     }
 
@@ -1371,7 +778,7 @@ impl StudioApp {
             return;
         };
         ui.heading(format!("Prancha {} — {}", sheet.number, sheet.title));
-        ui.small("Pré-visualização vetorial dos elementos armazenados; dimensões do papel em mm.");
+        ui.small(format!("{:.0} × {:.0} mm", sheet.width_mm, sheet.height_mm));
         let space = ui.available_size();
         let scale = (space.x / sheet.width_mm as f32)
             .min((space.y - 14.0).max(30.0) / sheet.height_mm as f32)
@@ -1571,6 +978,23 @@ impl StudioApp {
     }
 
     fn draw_viewport(&mut self, ui: &mut egui::Ui) {
+        if self.author.is_none()
+            && self.rectangle.is_none()
+            && !self.cad.open
+            && self
+                .project
+                .workspace
+                .viewpoints
+                .iter()
+                .any(|v| v.id == self.active_viewpoint && v.kind == ViewpointKind::FloorPlan)
+            && self
+                .project
+                .elements
+                .iter()
+                .any(|e| e.level_id() == self.active_level)
+        {
+            self.begin_author(author::Mode::Select);
+        }
         if self.draw_author(ui) {
             return;
         }
@@ -1581,6 +1005,24 @@ impl StudioApp {
         let (rect, response) = ui.allocate_exact_size(size, Sense::click_and_drag());
         let painter = ui.painter().with_clip_rect(rect);
         painter.rect_filled(rect, 0.0, Color32::from_rgb(25, 30, 37));
+        if let Some(kind) = self
+            .project
+            .workspace
+            .viewpoints
+            .iter()
+            .find(|v| v.id == self.active_viewpoint)
+            .map(|v| v.kind)
+            && kind != ViewpointKind::ThreeD
+        {
+            self.flat_viewport(ui, rect, &response, &painter, kind);
+            if kind == ViewpointKind::FloorPlan {
+                self.welcome(ui, rect);
+            }
+            return;
+        }
+        if response.double_clicked() && self.cad.pull.is_none() {
+            self.frame_model();
+        }
         let camera = self.project.workspace.camera.clone();
         let w = rect.width() as f64;
         let h = rect.height() as f64;
@@ -1623,87 +1065,52 @@ impl StudioApp {
             }
         }
 
-        // Read-only model linework is derived from stored BIM records, not demo tools.
-        if let Some(active) = self
-            .project
-            .workspace
-            .viewpoints
-            .iter()
-            .find(|v| v.id == self.active_viewpoint)
-        {
-            if active.kind == ViewpointKind::ThreeD {
-                for edge in documentation::legacy_wireframe(&self.project) {
-                    if let (Some(a), Some(b)) = (
-                        camera.project(edge.start, w, h),
-                        camera.project(edge.end, w, h),
-                    ) {
-                        painter.line_segment(
-                            [to_pos(a), to_pos(b)],
-                            Stroke::new(1.4, Color32::from_rgb(225, 226, 231)),
-                        );
-                    }
-                }
-                self.cad.draw_solids(
-                    &mut self.project,
-                    rect,
-                    &painter,
-                    &response,
-                    self.orbit_tool,
-                    &mut self.status,
+        for edge in documentation::legacy_wireframe(&self.project) {
+            if let (Some(a), Some(b)) = (
+                camera.project(edge.start, w, h),
+                camera.project(edge.end, w, h),
+            ) {
+                painter.line_segment(
+                    [to_pos(a), to_pos(b)],
+                    Stroke::new(1.4, Color32::from_rgb(225, 226, 231)),
                 );
-            } else {
-                let drawing = documentation::render_viewpoint(&self.project, active);
-                if let Some((minimum, maximum)) = drawing.bounds() {
-                    let width = (maximum[0] - minimum[0]).max(0.05);
-                    let height = (maximum[1] - minimum[1]).max(0.05);
-                    let factor = ((w - 100.0) / width).min((h - 100.0) / height);
-                    let center = [
-                        (minimum[0] + maximum[0]) * 0.5,
-                        (minimum[1] + maximum[1]) * 0.5,
-                    ];
-                    for edge in &drawing.lines {
-                        let to_screen = |p: [f64; 2]| {
-                            Pos2::new(
-                                rect.center().x + ((p[0] - center[0]) * factor) as f32,
-                                rect.center().y - ((p[1] - center[1]) * factor) as f32,
-                            )
-                        };
-                        painter.line_segment(
-                            [to_screen(edge.start), to_screen(edge.end)],
-                            Stroke::new(1.6, Color32::from_rgb(221, 223, 230)),
+            }
+        }
+        self.cad.draw_solids(
+            &mut self.project,
+            rect,
+            &painter,
+            &response,
+            self.orbit_tool,
+            &mut self.status,
+        );
+        let mut marker_bounds: Vec<(String, ScreenBounds)> = Vec::new();
+        if self.show_markers && self.cad.pull.is_none() {
+            for view in &self.project.workspace.viewpoints {
+                if let Some(xy) = camera.project(view.marker, w, h) {
+                    let point = to_pos(xy);
+                    if rect.contains(point) {
+                        let selected = self.selected_markers.contains(&view.id);
+                        painter.circle_filled(
+                            point,
+                            if selected { 7.0 } else { 4.5 },
+                            if selected {
+                                Color32::YELLOW
+                            } else {
+                                Color32::from_rgb(102, 205, 217)
+                            },
                         );
+                        marker_bounds.push((
+                            view.id.clone(),
+                            ScreenBounds::from_points(
+                                [xy[0] - 5.0, xy[1] - 5.0],
+                                [xy[0] + 5.0, xy[1] + 5.0],
+                            ),
+                        ));
                     }
                 }
             }
         }
-
-        // Viewpoint markers are real navigator entities, not placeholder walls or floors.
-        let mut marker_bounds: Vec<(String, ScreenBounds)> = Vec::new();
-        for view in &self.project.workspace.viewpoints {
-            if let Some(xy) = camera.project(view.marker, w, h) {
-                let point = to_pos(xy);
-                if rect.contains(point) {
-                    let selected = self.selected_markers.contains(&view.id);
-                    painter.circle_filled(
-                        point,
-                        if selected { 7.0 } else { 4.5 },
-                        if selected {
-                            Color32::YELLOW
-                        } else {
-                            Color32::from_rgb(102, 205, 217)
-                        },
-                    );
-                    marker_bounds.push((
-                        view.id.clone(),
-                        ScreenBounds::from_points(
-                            [xy[0] - 5.0, xy[1] - 5.0],
-                            [xy[0] + 5.0, xy[1] + 5.0],
-                        ),
-                    ));
-                }
-            }
-        }
-
         // Camera gestures: Shift+middle or right drag -> orbit; middle -> pan.
         // Left drag -> CAD window/crossing selection, unless Orbit tool is activated.
         let mods = ui.input(|input| input.modifiers);
@@ -1730,7 +1137,7 @@ impl StudioApp {
                 self.project.workspace.camera.zoom((dy / 140.0) as f64);
             }
         }
-        if !self.orbit_tool && self.cad.pull.is_none() {
+        if self.show_markers && !self.orbit_tool && self.cad.pull.is_none() {
             if response.drag_started_by(PointerButton::Primary) {
                 self.drag_start = response.interact_pointer_pos();
                 self.drag_end = self.drag_start;
@@ -1782,20 +1189,9 @@ impl StudioApp {
                 egui::StrokeKind::Inside,
             );
         }
-        painter.text(
-            rect.left_top() + egui::vec2(15.0, 15.0),
-            egui::Align2::LEFT_TOP,
-            format!("3D · {}", self.project.workspace.camera.projection.label()),
-            egui::FontId::proportional(16.0),
-            Color32::WHITE,
-        );
-        painter.text(
-            rect.left_bottom() - egui::vec2(-15.0, 40.0),
-            egui::Align2::LEFT_BOTTOM,
-            if self.cad.pull.is_some() {"Empurrar/Puxar · Clique na face · Mova o mouse ou digite uma medida em metros · Esc cancela"} else {"Seleção: esquerdo | Órbita: Shift+meio / direito / O | Pan: meio | Zoom: roda"},
-            egui::FontId::proportional(12.0),
-            Color32::LIGHT_GRAY,
-        );
+        if self.cad.pull.is_none() {
+            self.welcome(ui, rect);
+        }
     }
 }
 
@@ -1876,12 +1272,10 @@ fn schedule_csv(project: &Project, kind: ScheduleKind) -> String {
 impl eframe::App for StudioApp {
     fn ui(&mut self, root: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = root.ctx().clone();
-        if !ctx.egui_wants_keyboard_input() && ctx.input(|i| i.key_pressed(egui::Key::O)) {
-            self.cad.pull = None;
-            self.orbit_tool = !self.orbit_tool;
-        }
         self.top_bar(root);
-        self.navigator(root);
+        if self.navigator_visible {
+            self.navigator(root);
+        }
         if self.preview_sheet
             || !self
                 .project
@@ -1902,17 +1296,11 @@ impl eframe::App for StudioApp {
             self.rectangle = None;
         }
         egui::Panel::bottom("status").show(root, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.label("Arquivo:");
-                ui.add_sized(
-                    [220.0, 22.0],
-                    egui::TextEdit::singleline(&mut self.file_path),
-                );
-                ui.separator();
-                ui.label(&self.status);
-            });
+            ui.add(egui::Label::new(&self.status).truncate())
+                .on_hover_text(&self.status);
         });
         egui::CentralPanel::default().show(root, |ui| {
+            self.canvas_header(ui);
             if self.preview_sheet {
                 self.draw_sheet_preview(ui)
             } else {
@@ -1923,29 +1311,34 @@ impl eframe::App for StudioApp {
         self.organizer_window(&ctx);
         self.wall_editor_window(&ctx);
         self.project_info_window(&ctx);
-        self.help_window(&ctx);
+        if self.help_open {
+            self.show_guide(&ctx);
+        }
         self.cad.panel(
             &ctx,
             &mut self.project,
             &self.active_level,
             &mut self.status,
         );
+        self.document_window(&ctx);
     }
 }
 
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1550.0, 900.0])
+            .with_inner_size([1280.0, 760.0])
             .with_min_inner_size([960.0, 600.0]),
         ..Default::default()
     };
     eframe::run_native(
-        "CIVIL CRAFT · CAD/BIM — Câmeras e Navigator",
+        "Civil Craft",
         options,
         Box::new(|cc| {
-            cc.egui_ctx.set_visuals(egui::Visuals::dark());
-            Ok(Box::<StudioApp>::default())
+            studio::theme(&cc.egui_ctx);
+            let mut app = StudioApp::default();
+            app.new_project();
+            Ok(Box::new(app))
         }),
     )
 }

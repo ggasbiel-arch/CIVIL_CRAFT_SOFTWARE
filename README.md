@@ -2,18 +2,28 @@
 
 Software CAD/BIM independente, separado do Projeto 1 (plugin SketchUp).
 
+## Primeiros passos
+
+Um projeto novo abre na planta do térreo. Os cartões **Parede**, **Retângulo** e **Linha** ativam a ferramenta escolhida. A barra de desenho também dá acesso a **Selecionar**, **Arco**, **Face** e **Puxar**. Passe o mouse sobre um ícone para conferir o atalho.
+
+- Para desenhar uma parede, clique no início e no fim. Em **Forma da parede**, escolha o desenho do contorno. Em **Selecionar**, clique na parede e em **Editar parede** para ver e ajustar altura, espessura e aberturas.
+- Para criar um volume, marque dois cantos com **Retângulo**, escolha **Puxar**, clique na face e mova o mouse. Clique de novo para confirmar ou digite uma distância em metros e pressione **Enter**.
+- Alterne entre **Planta** e **Modelo 3D** acima do desenho. Use **Esc** para cancelar o traçado, **Ctrl+Z** para desfazer e **Ctrl+Y** para refazer a edição do modelo.
+- No Navegador, clique no pavimento para abrir a planta. **Exibir → Mostrar Navegador** recolhe ou restaura a lateral.
+- Use **Abrir** e **Salvar** para escolher o arquivo do projeto no Windows. **Arquivo → Salvar como** grava outra cópia. Ao abrir o projeto, a última vista gravada volta a ficar ativa.
+
 ## Desenho preciso em planta
 
-Clique em **Retângulo** para abrir a planta do pavimento ativo. Clique no primeiro canto e em seguida no canto oposto. A prévia acompanha o mouse nos quatro sentidos dos eixos X/Y. A marca amarela identifica o encaixe em um vértice existente ou o alinhamento com um eixo. O encaixe em vértice usa a coordenada exata do modelo. Segure **Alt** para posicionar um ponto livre perto de outro vértice.
+Clique em **Ferramentas → Retângulo com medidas** para abrir a planta do pavimento ativo. Clique no primeiro canto e em seguida no canto oposto. A prévia acompanha o mouse nos quatro sentidos dos eixos X/Y. A marca amarela identifica o encaixe em um vértice existente ou o alinhamento com um eixo. O encaixe em vértice usa a coordenada exata do modelo. Segure **Alt** para posicionar um ponto livre perto de outro vértice.
 
 Confira a largura e a profundidade ou digite novas medidas em metros, usando ponto ou vírgula decimal. Campos de dimensão vazios preservam os pontos clicados. Informe a altura e confirme com **Extrudar** ou **Enter**. O retângulo vira um sólido editável e o comando fica pronto para desenhar o próximo. **Esc** descarta o desenho em andamento. Use a roda para ampliar em torno do cursor, o botão do meio para mover a planta e **Ver em 3D** para inspecionar o resultado. As vistas, cortes e pranchas usam a mesma extrusão salva no projeto.
 
 ## E4 — Criar e editar uma extrusão
 
-1. Selecione o pavimento de trabalho e clique em **Extrusão**. Na janela, informe um par de coordenadas X Y em metros por linha, percorrendo o contorno de um polígono convexo.
+1. Selecione o pavimento de trabalho e clique em **Ferramentas → Perfil por coordenadas**. Na janela, informe um par de coordenadas X Y em metros por linha, percorrendo o contorno de um polígono convexo.
 2. Ajuste a altura e clique em **Criar sólido**. Clique sobre uma face na vista 3D para selecionar o objeto. **Aramado** alterna a representação.
 3. Edite o perfil, a altura ou a posição X/Y/Z no pavimento e clique em **Aplicar**. **Novo** inicia outro sólido. **Excluir**, **Desfazer** e **Refazer** atuam sobre as operações da sessão.
-4. Use **Arquivo → Salvar projeto** e **Abrir projeto** com o caminho indicado na barra inferior. As vistas, tabelas de elementos e pranchas vinculadas usam os parâmetros salvos. A altura da base em coordenadas globais soma a cota do pavimento e a posição Z.
+4. Use **Arquivo → Salvar projeto** e **Abrir projeto** no seletor de arquivos do Windows. As vistas, tabelas de elementos e pranchas vinculadas usam os parâmetros salvos. A altura da base em coordenadas globais soma a cota do pavimento e a posição Z.
 
 [Contratos, bibliotecas avaliadas e limites da etapa E4](docs/adr/E4-extrusao.md)
 
@@ -24,7 +34,7 @@ Confira a largura e a profundidade ou digite novas medidas em metros, usando pon
 - **Hachuras vetoriais:** padrões diagonal/cross para seções prismáticas, com espaçamento configurado em milímetros no papel.
 - **Cotas associativas simples:** medidas de paredes/lajes legadas e alturas projetadas, calculadas em metros a partir do modelo atual.
 - **Ocultação experimental de arestas:** teste de interseção de raios com prismas, amostrado em segmentos; não equivale ao algoritmo preciso de visibilidade B-Rep.
-- **Ajuda → Guia de trabalho CIVIL CRAFT:** instruções próprias incluídas na interface.
+- **Ajuda** abre o guia com instruções próprias incluídas na interface.
 
 Leia [Guia operacional E3](docs/GUIA_CIVIL_CRAFT_E3.md) e [Matriz funcional original](docs/MATRIZ_FUNCIONAL_ARCHICAD_ORIGINAL.md). O manual de terceiros **não foi copiado**. A matriz utiliza documentação pública somente como referência de comportamentos.
 
@@ -46,10 +56,10 @@ A etapa E1 adiciona ao código atual: câmeras ortogonais, perspectiva, perspect
 
 - **Arquivo → Informações do Projeto**: cliente, local, arquiteto, fase, revisão, código e campos personalizados.
 - **Mapa do Projeto**: pavimentos e viewpoints 3D, plantas, cortes, elevações e detalhes.
-- **Vistas/Tabelas**: snapshots de câmera, opções de escala/camadas, tabelas de pavimentos, elementos e vistas.
-- **Publicador**: listas vinculadas, exportação inicial JSON de vistas e CSV de tabelas.
+- **Vistas**: snapshots de câmera, opções de escala/camadas, tabelas de pavimentos, elementos e vistas.
+- **Publicar**: listas vinculadas, exportação inicial JSON de vistas e CSV de tabelas.
 - **Controles 3D**: Shift+meio ou direito arrastado = órbita; meio arrastado = pan; roda = zoom.
-- **Seleção**: esquerda→direita = contém; direita→esquerda = cruza, aplicada a marcadores de viewpoint.
+- **Seleção**: esquerda→direita = contém; direita→esquerda = cruza, aplicada aos marcadores ativados em **Exibir → Marcadores de vistas em 3D**.
 
 **Importante:** a viewport já oferece wireframe dos elementos armazenados e a geração vetorial inicial de plantas, cortes e elevações. Ainda não há sólidos BIM B-Rep, IFC ou documentação executiva. As ferramentas de paredes, pisos/lajes e janelas de teste permanecem removidas.
 
@@ -99,26 +109,26 @@ Novas ferramentas complexas devem ser implementadas com geometria e comportament
 
 ### Empurrar/Puxar em 3D
 
-Em **Retângulo**, marque dois cantos e escolha **Puxar em 3D**. Clique na face plana, mova o mouse para ver a altura e clique de novo para criar o sólido. Para trabalhar com uma medida exata, digite a distância em metros e pressione **Enter**. Uma medida negativa cria o volume abaixo do pavimento.
+Em **Retângulo**, marque dois cantos e escolha **Puxar face em 3D**. Clique na face plana, mova o mouse para ver a altura e clique de novo para criar o sólido. Para trabalhar com uma medida exata, digite a distância em metros e pressione **Enter**. Uma medida negativa cria o volume abaixo do pavimento.
 
-Para editar um sólido existente, pressione **P** ou selecione **Empurrar/Puxar**. A face sob o cursor ganha destaque. Uma distância positiva expande o sólido na direção perpendicular à face, e uma distância negativa o reduz. **Esc** cancela a prévia. **Desfazer** e **Refazer** atuam sobre cada edição confirmada. **Perfil numérico** permite editar as coordenadas diretamente.
+Para editar um sólido existente, pressione **P** ou selecione **Puxar**. A face sob o cursor ganha destaque. Uma distância positiva expande o sólido na direção perpendicular à face, e uma distância negativa o reduz. **Esc** cancela a prévia. **Desfazer** e **Refazer** atuam sobre cada edição confirmada. **Ferramentas → Perfil por coordenadas** permite editar as coordenadas diretamente.
 
 A edição atua sobre faces inteiras de prismas convexos. Uma redução que eliminaria o volume ou inverteria uma aresta é bloqueada. Recortes internos e furos passantes exigem operações booleanas.
 
 ### Desenho livre, paredes e níveis
 
-Em **Desenhar**, escolha linha, arco de três pontos, face ou retângulo. Selecione XY, XZ ou YZ e o afastamento do plano. Marque pontos com o mouse ou informe as duas coordenadas em metros separadas por ponto e vírgula. Encoste no vértice inicial para fechar uma face. A opção **Puxar face em 3D** abre a vista do perfil para a extrusão com o mouse ou uma distância digitada.
+Na barra, escolha Linha, Arco, Face ou Retângulo. Em **Medidas e plano de desenho**, escolha Horizontal, Frontal ou Lateral e o afastamento do plano. Marque pontos com o mouse ou informe as duas coordenadas em metros separadas por ponto e vírgula. Encoste no vértice inicial para fechar uma face. A opção **Puxar face em 3D** abre a vista do perfil para a extrusão com o mouse ou uma distância digitada.
 
-Em **Parede**, escolha reta, curva, recinto, traçado encadeado ou poligonal. Depois de criar a parede, **Editar parede** abre o perfil, os vínculos de altura, as camadas, as aberturas e a apresentação. Para editar uma parede existente, use **Selecionar** e clique na borda em planta. A tabela **Quantitativos de paredes** apresenta o volume geométrico por elemento, incluindo os vãos próprios.
+Em **Parede**, escolha reta, curva, recinto, traçado encadeado ou poligonal. Depois de criar a parede, **Editar parede** abre o perfil, os vínculos de altura, as camadas, as aberturas e a apresentação. Para editar uma parede existente, use **Selecionar** e clique na parede em planta ou no modelo 3D. O arquivo CSV da tabela **Quantitativos de paredes** apresenta o volume geométrico por elemento, incluindo os vãos próprios.
 
-No mapa **Projeto**, abra **Pavimentos → Referências de nível**. Escolha **Global** ou crie uma edificação com cota de origem. Para um bloco com origem em 100 m, um pavimento relativo de 3 m fica na cota global 103 m. Mover a origem atualiza os pavimentos vinculados. Reatribuir um pavimento entre referências preserva sua posição física.
+No mapa **Projeto**, abra **Adicionar pavimento → Referências de nível**. Escolha **Global** ou crie uma edificação com cota de origem. Para um bloco com origem em 100 m, um pavimento relativo de 3 m fica na cota global 103 m. Mover a origem atualiza os pavimentos vinculados. Reatribuir um pavimento entre referências preserva sua posição física.
 
-Use os quatro mapas do Navegador para acessar pontos de vista, vistas e tabelas, pranchas e conjuntos de publicação. **Organizar documentação** vincula vistas às pranchas e itens aos conjuntos. Use o caminho de pasta para agrupar vistas ou pranchas. Vincular uma pasta a uma categoria cria vistas para os pontos atuais e futuros daquele tipo.
+Use os quatro mapas do Navegador para acessar pontos de vista, vistas e tabelas, pranchas e conjuntos de publicação. **Abrir organizador** vincula vistas às pranchas e itens aos conjuntos. Use o caminho de pasta para agrupar vistas ou pranchas. Vincular uma pasta a uma categoria cria vistas para os pontos atuais e futuros daquele tipo.
 
 O [inventário de paredes e Navegador](docs/PAREDES_E_NAVEGADOR.html) relaciona os recursos ao manual local, informa as limitações e aponta as páginas de origem.
 
-Em **Parede → Parede curva**, escolha a construção por três pontos, centro e raio, circunferência com fim escolhido ou tangências. Com **Círculo completo**, a parede circular é um elemento único. Em **Tangências**, clique em três pontos ou bordas retas. A prévia permite escolher entre as soluções. No editor de parede, **Manter o corpo no lugar ao mudar o eixo** conserva a geometria e a posição dos vãos nas paredes de espessura constante.
+Em **Parede → Forma da parede → Parede curva**, escolha a construção por três pontos, centro e raio, circunferência com fim escolhido ou tangências. Com **Círculo completo**, a parede circular é um elemento único. Em **Tangências**, clique em três pontos ou bordas retas. A prévia permite escolher entre as soluções. No editor de parede, **Manter o corpo no lugar ao mudar o eixo** conserva a geometria e a posição dos vãos nas paredes de espessura constante.
 
 Em **Pranchas → Pranchas-mestre**, crie um mestre, defina o formato do papel e acrescente linhas ou campos de carimbo. Aplique-o à prancha selecionada ou use-o como padrão para novas pranchas. As folhas vinculadas recebem as alterações na prévia e no PDF. Uma redução de papel que cortaria um quadro existente é recusada.
 
-No **Organizador**, arraste uma vista salva até a prancha ou o conjunto de publicação desejado. Arraste uma prancha para incluí-la em um conjunto. Na **Prévia do ponto de vista**, a roda amplia o desenho, arrastar desloca a imagem e um duplo clique volta a enquadrar.
+No **Organizador**, arraste uma vista salva até a prancha ou o conjunto de publicação desejado. Arraste uma prancha para incluí-la em um conjunto. Na **Miniatura da vista**, a roda amplia o desenho, arrastar desloca a imagem e um duplo clique volta a enquadrar.

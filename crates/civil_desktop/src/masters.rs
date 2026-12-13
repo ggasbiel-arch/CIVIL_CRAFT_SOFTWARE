@@ -2,8 +2,8 @@ use super::*;
 use civil_core::masters::{MasterItem, MasterLayout};
 impl StudioApp {
     pub(super) fn master_map(&mut self, ui: &mut egui::Ui) {
-        egui::CollapsingHeader::new("Pranchas-mestre")
-            .default_open(true)
+        egui::CollapsingHeader::new("Modelos de prancha")
+            .default_open(false)
             .show(ui, |ui| {
                 let w = &mut self.project.workspace;
                 for m in &w.masters {

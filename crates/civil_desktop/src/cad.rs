@@ -7,6 +7,7 @@ use civil_core::history::SolidHistory;
 pub(super) struct Cad {
     pub(super) history: SolidHistory,
     selected: Option<String>,
+    pub(super) picked: Option<String>,
     profile: String,
     height: f64,
     position: [f64; 3],
@@ -19,6 +20,7 @@ impl Default for Cad {
         Self {
             history: Default::default(),
             selected: None,
+            picked: None,
             profile: "0 0\n4 0\n4 3\n0 3".into(),
             height: 2.7,
             position: [0.; 3],
@@ -36,6 +38,7 @@ impl Cad {
         })
     }
     pub(super) fn select(&mut self, project: &Project, id: Option<String>) {
+        self.picked = id.clone();
         self.selected = id.filter(|id| {
             project
                 .elements
@@ -230,6 +233,7 @@ struct Face {
     id: String,
     mean_depth: f64,
     shade: u8,
+    boundary: Option<[bool; 3]>,
 }
 
 impl Face {
@@ -408,18 +412,26 @@ impl Cad {
                     mean_depth,
                     id: s.id.clone(),
                     shade,
+                    boundary: None,
                 });
             }
         }
         for e in &project.elements {
             let z = project.level_elevation(e.level_id());
+            let mut outline = std::collections::HashSet::new();
             let surfaces = match e {
-                Element::Sketch(original) => moved
-                    .as_ref()
-                    .and_then(|r| r.as_ref().ok())
-                    .filter(|s| s.id == original.id)
-                    .unwrap_or(original)
-                    .surfaces(z),
+                Element::Sketch(original) => {
+                    let sketch = moved
+                        .as_ref()
+                        .and_then(|r| r.as_ref().ok())
+                        .filter(|s| s.id == original.id)
+                        .unwrap_or(original);
+                    // Retain only the perimeter when a cap is tessellated for picking.
+                    for [a, b] in sketch.edges(z) {
+                        outline.insert((a.map(f64::to_bits), b.map(f64::to_bits)));
+                    }
+                    sketch.surfaces(z)
+                }
                 Element::Wall(w)
                     if !matches!(w.section, civil_core::wall_section::Section::Vertical) =>
                 {
@@ -455,7 +467,21 @@ impl Cad {
                     points.reverse();
                     depths.reverse();
                 }
+                let boundary = if world.len() == 3 && !outline.is_empty() {
+                    let mut corners = [world[0], world[1], world[2]];
+                    if area < 0. {
+                        corners.reverse();
+                    }
+                    Some(std::array::from_fn(|i| {
+                        let a = corners[i].map(f64::to_bits);
+                        let b = corners[(i + 1) % 3].map(f64::to_bits);
+                        outline.contains(&(a, b)) || outline.contains(&(b, a))
+                    }))
+                } else {
+                    None
+                };
                 faces.push(Face {
+                    boundary,
                     id: e.id().to_owned(),
                     face,
                     shade: if matches!(face, PrismFace::Side(..)) {
@@ -483,6 +509,22 @@ impl Cad {
                 .filter(|(_, f)| draft.is_none_or(|s| s.id == f.id))
                 .map(|(d, f)| (f.id.clone(), f.face, unproject(camera, rect, p, d)))
         });
+        let eligible = |id: &str, face: PrismFace| {
+            draft.is_some_and(|s| s.id == id)
+                || project.elements.iter().any(|e| match e {
+                    Element::Extrusion(s) => s.id == id,
+                    Element::Sketch(s) => {
+                        s.id == id
+                            && s.kind == civil_core::sketch::Kind::Face
+                            && !matches!(face, PrismFace::Side(..))
+                    }
+                    _ => false,
+                })
+        };
+        let hover_face = hit
+            .as_ref()
+            .filter(|(id, face, _)| eligible(id, *face))
+            .map(|(id, face, _)| (id, *face));
         let active_face = motion.map(|m| {
             (
                 &m.source.id,
@@ -502,10 +544,9 @@ impl Cad {
             })
             .collect();
         for f in faces {
-            let highlighted = self.pull.is_some()
-                && active_face.or_else(|| hit.as_ref().map(|(id, face, _)| (id, *face)))
-                    == Some((&f.id, f.face));
-            let selected = self.selected.as_ref() == Some(&f.id);
+            let highlighted =
+                self.pull.is_some() && active_face.or(hover_face) == Some((&f.id, f.face));
+            let selected = self.picked.as_ref() == Some(&f.id);
             let stroke = Stroke::new(
                 if selected { 2.0 } else { 1.0 },
                 if selected {
@@ -527,11 +568,30 @@ impl Cad {
                     Color32::from_rgb(f.shade - 35, f.shade - 5, f.shade)
                 }
             };
-            painter.add(egui::Shape::convex_polygon(f.points, fill, stroke));
+            if let Some(boundary) = f.boundary {
+                let corners = [f.points[0], f.points[1], f.points[2]];
+                painter.add(egui::Shape::convex_polygon(
+                    f.points,
+                    fill,
+                    Stroke::new(1., fill),
+                ));
+                for (i, visible) in boundary.into_iter().enumerate() {
+                    if visible {
+                        painter.line_segment([corners[i], corners[(i + 1) % 3]], stroke);
+                    }
+                }
+            } else {
+                painter.add(egui::Shape::convex_polygon(f.points, fill, stroke));
+            }
         }
         if let Some(m) = motion {
             let value = if m.typed.is_empty() {
-                format!("{:+.3}", m.distance)
+                let d = if m.distance.abs() < 0.0005 {
+                    0.
+                } else {
+                    m.distance
+                };
+                format!("{d:.3}").replace('.', ",")
             } else {
                 m.typed.clone()
             };
@@ -610,6 +670,14 @@ impl Cad {
         } else if click && !escape && motion.is_none() {
             if let Some(tool) = &mut self.pull {
                 if let Some((id, face, anchor)) = hit {
+                    if project
+                        .elements
+                        .iter()
+                        .any(|e| matches!(e,Element::Wall(w) if w.id==id))
+                    {
+                        *status="Para mudar a altura desta parede, escolha Selecionar e clique em Editar parede.".into();
+                        return;
+                    }
                     // A pending profile must be finished or cancelled before editing a different solid.
                     if tool.draft.is_none()
                         && let Some(s) = project.elements.iter().find_map(|e| match e {
@@ -655,6 +723,9 @@ impl Cad {
                 }
             } else {
                 self.select(project, hit.map(|h| h.0));
+                if self.picked.is_some() {
+                    *status = "Elemento selecionado.".into();
+                }
             }
             ctx.request_repaint();
         }
@@ -678,7 +749,15 @@ pub(super) mod tests {
         };
         let mut output = ctx.run_ui(input, |root| {
             app.top_bar(root);
-            egui::CentralPanel::default().show(root, |ui| app.draw_viewport(ui));
+            app.navigator(root);
+            egui::CentralPanel::default().show(root, |ui| {
+                app.canvas_header(ui);
+                if app.preview_sheet {
+                    app.draw_sheet_preview(ui);
+                } else {
+                    app.draw_viewport(ui);
+                }
+            });
             app.cad
                 .panel(ctx, &mut app.project, &app.active_level, &mut app.status);
         });
@@ -722,7 +801,8 @@ pub(super) mod tests {
     fn desktop_create_pick_edit_save_reopen_delete_and_undo() {
         let ctx = egui::Context::default();
         let mut app = StudioApp::default();
-        button(&ctx, &mut app, "Perfil numérico");
+        button(&ctx, &mut app, "Ferramentas");
+        button(&ctx, &mut app, "Perfil por coordenadas");
         button(&ctx, &mut app, "Criar sólido");
         assert_eq!(app.project.elements.len(), 1, "{}", app.status);
         let id = app.cad.selected.clone().unwrap();
@@ -745,7 +825,8 @@ pub(super) mod tests {
             .expect("Face superior visível");
         click(&ctx, &mut app, face);
         assert_eq!(app.cad.selected.as_ref(), Some(&id));
-        button(&ctx, &mut app, "Perfil numérico");
+        button(&ctx, &mut app, "Ferramentas");
+        button(&ctx, &mut app, "Perfil por coordenadas");
         app.cad.position = [1.25, 0., 2.];
         button(&ctx, &mut app, "Aplicar");
         assert_eq!(
@@ -757,12 +838,13 @@ pub(super) mod tests {
         app.file_path = file.to_str().unwrap().into();
         app.save_project();
         app.new_project();
-        app.open_project();
+        app.open_from(&file);
         std::fs::remove_file(file).unwrap();
         assert!(!app.cad.history.can_undo());
         app.cad.select(&app.project, Some(id));
         assert_eq!(app.cad.position, [1.25, 0., 2.]);
-        button(&ctx, &mut app, "Perfil numérico");
+        button(&ctx, &mut app, "Ferramentas");
+        button(&ctx, &mut app, "Perfil por coordenadas");
         button(&ctx, &mut app, "Excluir");
         assert!(app.project.elements.is_empty());
         button(&ctx, &mut app, "Desfazer");

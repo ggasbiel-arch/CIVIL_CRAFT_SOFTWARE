@@ -94,15 +94,15 @@ impl StudioApp {
             return;
         }
         let mut open = true;
-        egui::Window::new("Organizar documentação")
+        egui::Window::new("Organizador do projeto")
             .open(&mut open)
             .resizable(true)
             .default_width(610.)
             .show(ctx, |ui| {
-                let mut drop = None;
+                ui.label("Arraste uma vista para uma prancha ou um conjunto. Você também pode selecionar os itens e usar os botões."); let mut drop = None;
                 ui.columns(2, |cols| {
-                    cols[0].heading("Origem");
-                    cols[1].heading("Destino");
+                    cols[0].heading("Escolher conteúdo");
+                    cols[1].heading("Adicionar a");
                     let w = &self.project.workspace;
                     cols[0].label("Pontos de vista");
                     egui::ScrollArea::vertical()
@@ -178,7 +178,7 @@ impl StudioApp {
                     self.organizer_drop(source, target);
                 }
                 ui.horizontal_wrapped(|ui| {
-                    if ui.button("Salvar ponto como vista").clicked()
+                    if ui.add_enabled(!self.org_point.is_empty(), egui::Button::new("Salvar como vista")).clicked()
                         && let Some(v) = self
                             .project
                             .workspace
@@ -190,18 +190,18 @@ impl StudioApp {
                     {
                         self.selected_view = id;
                     }
-                    if ui.button("Colocar vista na prancha").clicked() {
+                    if ui.add_enabled(!self.selected_view.is_empty() && !self.selected_sheet.is_empty(),egui::Button::new("Inserir vista na prancha")).clicked() {
                         self.add_view_to_sheet();
                     }
-                    if ui.button("Publicar vista no conjunto").clicked() {
+                    if ui.add_enabled(!self.selected_view.is_empty() && !self.active_publisher.is_empty(),egui::Button::new("Incluir vista no conjunto")).clicked() {
                         self.append_publisher_item(PublishSource::SavedView);
                     }
-                    if ui.button("Publicar prancha no conjunto").clicked() {
+                    if ui.add_enabled(!self.selected_sheet.is_empty() && !self.active_publisher.is_empty(),egui::Button::new("Incluir prancha no conjunto")).clicked() {
                         self.append_publisher_item(PublishSource::Sheet);
                     }
                 });
                 ui.separator();
-                ui.label("Pasta ou subconjunto · use / para criar subpastas");
+                ui.collapsing("Organizar em pastas", |ui| { ui.label("Nome da pasta");
                 ui.text_edit_singleline(&mut self.folder_path);
                 ui.horizontal_wrapped(|ui| {
                     for (label, id) in [
@@ -247,7 +247,7 @@ impl StudioApp {
                             .map(|_| "Pasta de vistas vinculada.".into())
                             .unwrap_or_else(|e| e);
                     }
-                });
+                }); });
             });
         self.organizer = open;
     }
@@ -260,8 +260,7 @@ pub(super) struct Preview {
 }
 impl StudioApp {
     pub(super) fn navigator_preview(&mut self, ui: &mut egui::Ui) {
-        egui::CollapsingHeader::new("Prévia do ponto de vista")
-            .show(ui, |ui| self.draw_preview(ui));
+        egui::CollapsingHeader::new("Miniatura da vista").show(ui, |ui| self.draw_preview(ui));
     }
     fn draw_preview(&mut self, ui: &mut egui::Ui) {
         let Some(v) = self
