@@ -200,8 +200,10 @@ impl Wall {
                 layer.thickness_m *= ratio;
             }
         }
+        self.caps_m.swap(0, 1);
         for o in &mut self.openings {
-            o.start = length - o.start - o.width;
+            o.start = (length - o.start - o.width).max(0.);
+            o.sash.reverse();
         }
     }
     pub fn strip(&self, left: f64, right: f64, from: f64, to: f64) -> [Point; 4] {
@@ -235,7 +237,7 @@ impl Wall {
             point(to, left),
         ]
     }
-    fn strips(&self, left: f64, right: f64, from: f64, to: f64) -> Vec<[Point; 4]> {
+    pub(crate) fn strips(&self, left: f64, right: f64, from: f64, to: f64) -> Vec<[Point; 4]> {
         let n = self.circle().map_or(1, |(_, _, _, s)| {
             ((to - from) / self.length_m() * s.abs() / 0.08726646)
                 .ceil()
@@ -321,6 +323,7 @@ impl Project {
                 l.elevation_m += z - old;
             }
         }
+        next.refresh_markers();
         next.validate()?;
         *self = next;
         Ok(())
@@ -517,6 +520,8 @@ fn subtract_quad(polygon: Vec<Point>, clip: &[Point; 4]) -> Vec<Vec<Point>> {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Opening {
+    #[serde(default, skip_serializing_if = "crate::joinery::Sash::is_empty")]
+    pub sash: crate::joinery::Sash,
     pub start: f64,
     pub width: f64,
     pub sill: f64,
@@ -524,6 +529,7 @@ pub struct Opening {
 }
 impl Wall {
     pub fn validate_openings(&self, h: f64) -> Result<(), String> {
+        self.validate_fittings()?;
         for (i, o) in self.openings.iter().enumerate() {
             if [o.start, o.width, o.sill, o.height]
                 .iter()
@@ -534,11 +540,20 @@ impl Wall {
                 || o.sill < 0.
                 || o.height <= 0.
                 || o.sill + o.height > h + EPS_M
-                || self.openings[..i]
-                    .iter()
-                    .any(|p| p.start < o.start + o.width && o.start < p.start + p.width)
             {
-                return Err("Abertura fora da parede ou sobreposta.".into());
+                return Err(format!(
+                    "Abertura {} fora da parede. Confira a posição e as medidas do vão.",
+                    i + 1
+                ));
+            }
+            if self.openings[..i]
+                .iter()
+                .any(|p| p.start + EPS_M < o.start + o.width && o.start + EPS_M < p.start + p.width)
+            {
+                return Err(format!(
+                    "Abertura {} sobreposta a outra. Escolha um trecho livre da parede.",
+                    i + 1
+                ));
             }
         }
         Ok(())

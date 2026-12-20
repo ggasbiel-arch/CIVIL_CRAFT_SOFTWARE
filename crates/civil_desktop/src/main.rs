@@ -3,6 +3,7 @@ mod cad;
 mod files;
 mod studio;
 mod toolbar;
+mod toolbox;
 use files::DocumentAction;
 mod masters;
 mod navigator;
@@ -31,6 +32,7 @@ enum NavigatorTab {
 }
 
 struct StudioApp {
+    toolbox: toolbox::Toolbox,
     cad: cad::Cad,
     author: Option<author::Author>,
     preserve_wall_body: bool,
@@ -94,6 +96,7 @@ impl Default for StudioApp {
             .map(|v| v.id.clone())
             .unwrap_or_default();
         Self {
+            toolbox: Default::default(),
             saved_snapshot: project.clone(),
             pending_document: None,
             allow_close: false,
@@ -151,6 +154,7 @@ impl Default for StudioApp {
 
 impl StudioApp {
     fn replace_project(&mut self, mut project: Project) {
+        project.refresh_markers();
         if project.workspace.viewpoints.is_empty() {
             // Projects saved with the original schema had no navigator section.
             project.workspace = Workspace::new_project(&project.levels);
@@ -167,6 +171,7 @@ impl StudioApp {
             .unwrap_or_default();
         self.active_viewpoint = active.map(|v| v.id.clone()).unwrap_or_default();
         self.saved_view_name = active.map(|v| v.title.clone()).unwrap_or_default();
+        self.toolbox = Default::default();
         self.project_info_open = false;
         self.custom_key.clear();
         self.custom_value.clear();
@@ -907,6 +912,8 @@ impl StudioApp {
                 )
             };
             let drawing_painter = painter.with_clip_rect(bounds);
+            self.toolbox
+                .paint_images(&self.project, &draw, &drawing_painter, model_to_screen);
             let color = match saved.graphics.preset {
                 GraphicPreset::Monochrome => Color32::BLACK,
                 GraphicPreset::Technical => Color32::from_rgb(
@@ -935,6 +942,15 @@ impl StudioApp {
                         (saved.graphics.line_width_mm as f32 * scale).max(0.6),
                         color,
                     ),
+                );
+            }
+            for (pos, text, _) in &draw.labels {
+                drawing_painter.text(
+                    model_to_screen(*pos),
+                    egui::Align2::CENTER_CENTER,
+                    text,
+                    egui::FontId::proportional((2.82 * scale).max(6.)),
+                    color,
                 );
             }
             if !is3d && saved.graphics.auto_dimensions {
@@ -1221,6 +1237,7 @@ fn schedule_csv(project: &Project, kind: ScheduleKind) -> String {
                         civil_core::sketch::Kind::Arc => "arco",
                         civil_core::sketch::Kind::Face => "face",
                     },
+                    civil_core::Element::Part(p) => p.tool.name(),
                     civil_core::Element::Wall(_) => "wall",
                     civil_core::Element::Slab(_) => "slab",
                     civil_core::Element::Extrusion(_) => "extrusion",
@@ -1307,6 +1324,7 @@ impl eframe::App for StudioApp {
                 self.draw_viewport(ui)
             }
         });
+        self.toolbox_windows(&ctx);
         self.master_window(&ctx);
         self.organizer_window(&ctx);
         self.wall_editor_window(&ctx);

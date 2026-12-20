@@ -263,6 +263,12 @@ pub struct Viewpoint {
     pub camera: Camera,
     /// Location of 2D marker in world coordinates, used for navigator selection.
     pub marker: [f64; 3],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crop: Option<[[f64; 2]; 2]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub depth_m: Option<f64>,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SavedView {
@@ -406,6 +412,9 @@ impl Workspace {
             level_id,
             camera,
             marker: [0.0, 0.0, 0.0],
+            source: None,
+            crop: None,
+            depth_m: None,
         });
         for (_, path) in self
             .linked_folders
@@ -477,6 +486,12 @@ impl Workspace {
                 || v.title.trim().is_empty()
                 || !ids.insert(v.id.as_str())
                 || !v.marker.iter().all(|x| x.is_finite())
+                || v.depth_m.is_some_and(|d| {
+                    !d.is_finite() || d <= 0. || v.kind != ViewpointKind::Elevation
+                })
+                || v.crop.is_some_and(|[a, b]| {
+                    (0..2).any(|i| !a[i].is_finite() || !b[i].is_finite() || a[i] >= b[i])
+                })
             {
                 return Err("Ponto de vista inválido ou repetido".into());
             }

@@ -61,6 +61,156 @@ def validate_extrusion(element: dict, level_z: float) -> None:
                 raise ValueError("Perfil deve ser estritamente convexo")
 
 
+# Contract for the parameters persisted by civil_core::kit. The Rust model
+# remains responsible for geometric intersections, tessellation and drawing.
+_BUILDING = {
+    "column": ("point", 7), "beam": ("segment", 4), "slab": ("rect", 6),
+    "roof": ("rect", 7), "shell": ("rect", 3), "terrain": ("rect", 6),
+    "stair": ("segment", 5), "ramp": ("segment", 4), "railing": ("path", 5),
+    "curtain_wall": ("segment", 6), "zone": ("polygon", 2), "morph": ("polygon", 5),
+    "object": ("point", 5), "light": ("point", 4), "pipe": ("path", 4),
+    "duct": ("path", 5), "cable_tray": ("path", 5), "terminal": ("point", 5),
+    "equipment": ("point", 5), "valve": ("point", 3),
+    "truss": ("segment", 5), "branch": ("segment", 6), "outlet": ("point", 5),
+    "elbow": ("triple", 4), "transition": ("segment", 4),
+}
+_DRAFT = {
+    "linear": ("segment", 1), "radial": ("segment", 0), "angular": ("triple", 0),
+    "level": ("point", 1), "elevation": ("point", 1), "text": ("point", 0),
+    "label": ("segment", 0), "hatch": ("polygon", 2), "polyline": ("path", 0),
+    "spline": ("path", 0), "circle": ("segment", 0), "ellipse": ("rect", 0),
+    "hotspot": ("point", 1), "axis": ("segment", 1), "grid": ("rect", 2),
+    "revision": ("rect", 1), "north": ("segment", 0), "scale": ("segment", 1),
+    "section": ("segment", 1), "facade": ("segment", 1), "interior": ("segment", 1), "detail": ("segment", 1),
+    "worksheet": ("rect", 1), "point_load": ("point", 1), "line_load": ("segment", 1),
+    "area_load": ("rect", 1),
+    "point_support": ("point", 1), "line_support": ("segment", 1),
+    "area_support": ("rect", 1), "structural_link": ("segment", 1),
+}
+_INPUT_COUNTS = {
+    "point": (1, 1), "segment": (2, 2), "rect": (2, 2), "triple": (3, 3),
+    "path": (2, 512), "polygon": (3, 512),
+}
+_REQUIRED_TEXT = {"zone", "text", "label", "axis", "revision", "section", "facade", "interior",
+                  "detail", "worksheet", "camera"}
+_POSITIVE = {
+    "column": (0, 1, 2), "beam": (0, 1), "slab": (0,), "roof": (1,), "shell": (0, 1),
+    "terrain": (5,), "stair": (0, 1, 3), "ramp": (0, 2), "railing": (0, 1, 2),
+    "curtain_wall": (0, 3, 4), "zone": (0,), "morph": (0, 2), "object": (0, 1, 2),
+    "light": (0, 1, 2), "pipe": (0, 3), "duct": (0, 1, 4), "cable_tray": (0, 1, 4),
+    "terminal": (0, 1, 2), "equipment": (0, 1, 2), "valve": (0,),
+    "hotspot": (0,), "axis": (0,), "section": (0,), "facade": (0,), "interior": (0,), "detail": (0,),
+    "worksheet": (0,), "hatch": (0,), "revision": (0,),
+    "point_support": (0,), "line_support": (0,), "area_support": (0,), "structural_link": (0,),
+    "truss": (0, 1, 2), "branch": (0, 1, 2, 3, 4), "outlet": (0, 1, 2),
+    "elbow": (0, 1, 3), "transition": (0, 1, 2),
+}
+_INTEGERS = {
+    "truss": [(3, 1, 64)],
+    "stair": [(2, 1, 128)], "curtain_wall": [(1, 1, 24), (2, 1, 12)],
+    "grid": [(0, 2, 26), (1, 2, 26)], "scale": [(0, 1, 20)],
+}
+
+
+def _number(v: object) -> bool:
+    return type(v) in (float, int) and abs(v) <= 1e7
+
+
+def validate_part(element: dict) -> None:
+    tool = element.get("tool")
+    if not isinstance(tool, dict) or not element["id"].strip():
+        raise ValueError("Ferramenta ou identificação inválida")
+    family, kind = tool.get("family"), tool.get("kind")
+    if family in ("camera", "figure") and "kind" not in tool:
+        kind = family
+        shape, size = ("segment", 3) if family == "camera" else ("rect", 0)
+    elif family in ("building", "draft") and isinstance(kind, str):
+        catalog = _BUILDING if family == "building" else _DRAFT
+        if kind not in catalog:
+            raise ValueError(f"Ferramenta desconhecida em {family}")
+        shape, size = catalog[kind]
+    else:
+        raise ValueError("Família de ferramentas inválida")
+
+    text = element.get("text")
+    if (not isinstance(text, str) or len(text) > 240
+            or (kind in _REQUIRED_TEXT and not text.strip())
+            or any(ord(c) < 32 or 127 <= ord(c) <= 159 for c in text)):
+        raise ValueError("Texto do elemento inválido")
+    color = element.get("color")
+    if color is not None and (not isinstance(color, list) or len(color) != 3
+                              or any(type(c) is not int or not 0 <= c <= 255 for c in color)):
+        raise ValueError("Cor do elemento inválida")
+    figure = element.get("figure")
+    if family == "figure":
+        png_hex = figure.get("png_hex") if isinstance(figure, dict) else None
+        if (not isinstance(png_hex, str) or not 66 <= len(png_hex) <= 10 * 1024 * 1024
+                or len(png_hex) % 2 or not png_hex.isascii()):
+            raise ValueError("Figura ausente ou inválida")
+        png = bytes.fromhex(png_hex)
+        if (len(png) * 2 != len(png_hex) or not png.startswith(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR")
+                or not 0 < int.from_bytes(png[16:20], "big") <= 1024
+                or not 0 < int.from_bytes(png[20:24], "big") <= 1024):
+            raise ValueError("Confira a prévia PNG da figura")
+    elif figure is not None:
+        raise ValueError("Figura associada a outra ferramenta")
+
+    points = element.get("points")
+    low, high = _INPUT_COUNTS[shape]
+    if family == "building":
+        high = {"path": 64, "polygon": 256}.get(shape, high)
+    if (not isinstance(points, list) or not low <= len(points) <= high
+            or any(not isinstance(p, list) or len(p) != 2 or not all(map(_number, p)) for p in points)
+            or any(math.dist(a, b) < 1e-6 for a, b in zip(points, points[1:]))):
+        raise ValueError("Verifique os pontos do elemento")
+    if shape == "rect" and any(abs(a - b) < 1e-5 for a, b in zip(*points)):
+        raise ValueError("São necessários dois cantos opostos")
+    if shape == "polygon" and points[0] == points[-1]:
+        raise ValueError("O fechamento do polígono é automático")
+
+    values = element.get("values")
+    if (not isinstance(values, list) or len(values) != size or not all(map(_number, values))
+            or any(values[i] <= 0 for i in _POSITIVE.get(kind, ()))
+            or any(not lo <= values[i] <= hi or values[i] % 1 for i, lo, hi in _INTEGERS.get(kind, ()))):
+        raise ValueError("Confira os parâmetros da ferramenta")
+    if family == "camera" and not 10 <= values[2] <= 140:
+        raise ValueError("Campo de visão inválido")
+    if kind in ("slab", "roof"):
+        width, depth, dx, dy = values[-4:]
+        if (width < 0 or depth < 0 or (width and (
+                not depth or width + 2 * abs(dx) >= abs(points[0][0] - points[1][0])
+                or depth + 2 * abs(dy) >= abs(points[0][1] - points[1][1])))):
+            raise ValueError("Abertura fora do contorno")
+
+
+def validate_fittings(element: dict) -> None:
+    caps = element.get("caps_m", [0, 0])
+    holes = element.get("openings", [])
+    if (not isinstance(caps, list) or len(caps) != 2
+            or any(not _number(x) or (x != 0 and not 0.001 <= x <= 1) for x in caps)
+            or not isinstance(holes, list)):
+        raise ValueError("Confira as terminações e aberturas da parede")
+    for hole in holes:
+        if (not isinstance(hole, dict)
+                or not all(_number(hole.get(k)) for k in ("start", "width", "sill", "height"))
+                or min(hole["start"], hole["sill"]) < 0 or min(hole["width"], hole["height"]) <= 0):
+            raise ValueError("Abertura inválida")
+        if "sash" not in hole:
+            continue  # Legacy opening with no fitted frame
+        sash = hole["sash"]
+        if (not isinstance(sash, dict) or sash.get("kind") not in ("void", "window", "door")
+                or any(type(sash.get(k)) is not bool for k in ("double", "back", "hinge_end"))
+                or not all(_number(sash.get(k)) for k in ("frame_m", "plan_deg", "swing_deg"))):
+            raise ValueError("Esquadria inválida")
+        if sash["kind"] != "void":
+            frame = sash["frame_m"]
+            if (not 0.005 <= frame <= 0.5 or not 0 <= sash["plan_deg"] <= 90
+                    or not 0 <= sash["swing_deg"] <= 90 or hole["height"] < 2 * frame + 0.1
+                    or hole["width"] < 2 * frame + (0.2 if sash["double"] else 0.1)):
+                raise ValueError("Medidas ou ângulos da esquadria inválidos")
+
+
+
 def validate_project(project: dict) -> None:
     if project.get("schema_version") != 1:
         raise ValueError("Versão do schema não suportada")
@@ -93,6 +243,9 @@ def validate_project(project: dict) -> None:
             raise ValueError("Elemento com ID duplicado ou pavimento inválido")
         ids.add(eid)
         kind = element.get("type")
+        if kind == "part":
+            validate_part(element)
+            continue
         if kind == "sketch":
             points = element.get("points", [])
             form = element.get("kind")
@@ -117,6 +270,7 @@ def validate_project(project: dict) -> None:
             validate_extrusion(element, level["elevation_m"])
             continue
         if kind == "wall":
+            validate_fittings(element)
             if not valid_point(element.get("start")) or not valid_point(element.get("end")):
                 raise ValueError(f"Coordenadas da parede {eid} inválidas")
             center = element.get("circle_center")

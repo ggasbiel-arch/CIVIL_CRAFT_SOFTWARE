@@ -1,6 +1,7 @@
 use super::*;
 use civil_core::{
     Wall,
+    joinery::Fitting,
     walls::{LayerRole, Opening, ReferenceAxis, WallLayer},
 };
 
@@ -127,9 +128,10 @@ impl StudioApp {
                         if wall.polygon.is_empty() {
                             if let Ok(height) = self.project.wall_height(&wall) {
                                 elevation(ui, &wall, height);
-                                ui.collapsing("Aberturas", |ui| {
-                                    edit_openings(ui, &mut wall, height);
-                                });
+                                egui::CollapsingHeader::new("Aberturas")
+                                    .default_open(!wall.openings.is_empty())
+                                    .show(ui, |ui| edit_openings(ui, &mut wall, height));
+                                edit_caps(ui, &mut wall);
                             }
                             ui.collapsing("Materiais e camadas", |ui| {
                                 ui.label("Camadas da esquerda para a direita, no sentido do eixo");
@@ -487,9 +489,34 @@ fn elevation(ui: &mut egui::Ui, wall: &Wall, height: f64) {
             map(o.start, o.sill),
             map(o.start + o.width, o.sill + o.height),
         );
-        painter.rect_filled(cut, 0., bg);
-        painter.rect_stroke(cut, 0., Stroke::new(1., ink), egui::StrokeKind::Inside);
+        let fill = match o.sash.kind {
+            Fitting::Door => Color32::from_rgb(220, 183, 137),
+            Fitting::Window => Color32::from_rgb(180, 221, 235),
+            Fitting::Void => bg,
+        };
+        painter.rect_filled(cut, 0., fill);
+        let frame = if o.sash.kind == Fitting::Void {
+            1.
+        } else {
+            (o.sash.frame_m * scale).clamp(1., 3.) as f32
+        };
+        painter.rect_stroke(cut, 0., Stroke::new(frame, ink), egui::StrokeKind::Inside);
+        if o.sash.double {
+            painter.line_segment(
+                [cut.center_top(), cut.center_bottom()],
+                Stroke::new(1., ink),
+            );
+        }
+        if o.sash.kind == Fitting::Door && cut.width() > 12. {
+            let handle = if o.sash.hinge_end {
+                cut.left() + 4.
+            } else {
+                cut.right() - 4.
+            };
+            painter.circle_filled(Pos2::new(handle, cut.center().y), 1.5, ink);
+        }
         if cut.width() > 15. && cut.height() > 16. {
+            painter.circle_filled(cut.center(), 7., bg);
             painter.text(
                 cut.center(),
                 egui::Align2::CENTER_CENTER,
@@ -537,30 +564,140 @@ fn opening_slot(wall: &Wall, width: f64) -> Option<f64> {
     }
     position
 }
+fn edit_caps(ui: &mut egui::Ui, wall: &mut Wall) {
+    let supported = matches!(wall.section, civil_core::wall_section::Section::Vertical)
+        && wall.circle_center.is_none();
+    if !supported && wall.caps_m == [0.; 2] {
+        return;
+    }
+    egui::CollapsingHeader::new("Acabamento das pontas")
+        .default_open(wall.caps_m != [0.; 2])
+        .show(ui, |ui| {
+            for (i, name) in ["Início", "Fim"].into_iter().enumerate() {
+                ui.horizontal(|ui| {
+                    let mut active = wall.caps_m[i] > 0.;
+                    if ui.checkbox(&mut active, name).changed() {
+                        wall.caps_m[i] = if active { 0.035 } else { 0. };
+                    }
+                    if active {
+                        ui.add(
+                            egui::DragValue::new(&mut wall.caps_m[i])
+                                .prefix("Espessura ")
+                                .speed(0.001)
+                                .range(0.001..=1.)
+                                .suffix(" m"),
+                        );
+                        ui.weak("Altura da parede");
+                    }
+                });
+            }
+        });
+}
+
+// A normalized wall segment keeps the plan symbol legible at any project zoom.
+fn swing_preview(ui: &mut egui::Ui, opening: &Opening) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(88., 82.), Sense::hover());
+    let painter = ui.painter_at(rect);
+    painter.rect_filled(rect, 5., Color32::from_rgb(228, 237, 237));
+    let mut o = opening.clone();
+    o.start = 0.;
+    let wall = Wall {
+        thickness_m: 0.15,
+        height_m: o.sill + o.height,
+        end: [o.width, 0.],
+        openings: vec![o],
+        ..Default::default()
+    };
+    if wall.validate_openings(wall.height_m).is_err() {
+        return;
+    }
+    let scale = 65. / (opening.width + wall.thickness_m);
+    let map = |[x, y]: [f64; 2]| {
+        let pos = if opening.sash.back {
+            rect.top() + 11.
+        } else {
+            rect.bottom() - 11.
+        };
+        Pos2::new(
+            rect.center().x + ((x - opening.width / 2.) * scale) as f32,
+            pos - (y * scale) as f32,
+        )
+    };
+    for [a, b] in wall.fitting_shape(0.).lines {
+        painter.line_segment(
+            [map(a), map(b)],
+            Stroke::new(1.35, Color32::from_rgb(22, 101, 91)),
+        );
+    }
+}
+
+fn edit_sash(ui: &mut egui::Ui, o: &mut Opening) {
+    ui.horizontal(|ui| {
+        swing_preview(ui, o);
+        let sash = &mut o.sash;
+        ui.vertical(|ui| {
+            ui.horizontal(|ui| {
+                ui.selectable_value(&mut sash.double, false, "Uma folha");
+                ui.selectable_value(&mut sash.double, true, "Duas folhas");
+            });
+            ui.horizontal(|ui| {
+                if ui.button("Inverter lado").clicked() {
+                    sash.back = !sash.back;
+                }
+                if !sash.double && ui.button("Trocar dobradiça").clicked() {
+                    sash.hinge_end = !sash.hinge_end;
+                }
+            });
+            ui.horizontal(|ui| {
+                for (label, angle) in [
+                    ("Planta ", &mut sash.plan_deg),
+                    ("3D ", &mut sash.swing_deg),
+                ] {
+                    ui.add(
+                        egui::DragValue::new(angle)
+                            .prefix(label)
+                            .speed(1.)
+                            .range(0. ..=90.)
+                            .suffix("°"),
+                    )
+                    .on_hover_text("Ângulo de abertura. Use 0° para fechar.");
+                }
+            });
+        });
+    });
+}
+
 fn edit_openings(ui: &mut egui::Ui, wall: &mut Wall, height: f64) {
+    let supports_frame = matches!(wall.section, civil_core::wall_section::Section::Vertical);
     ui.horizontal_wrapped(|ui| {
-        for (label, width, sill, h) in [
-            ("Vão de porta", 0.9, 0., 2.1),
-            ("Vão de janela", 1.2, 1., 1.1),
-            ("Vão livre", 0.3, 0., 0.3),
-        ] {
-            let start = opening_slot(wall, width);
-            let enabled = start.is_some() && sill + h <= height + 1e-9;
-            let response = ui
-                .add_enabled(enabled, egui::Button::new(label))
-                .on_disabled_hover_text(format!(
-                    "Reserve um trecho livre de {width:.2} m e altura de {:.2} m.",
-                    sill + h
-                ));
-            if response.clicked()
+        ui.label("Adicionar");
+        for kind in [Fitting::Door, Fitting::Window, Fitting::Void] {
+            let mut opening = kind.opening(0.);
+            if kind == Fitting::Void {
+                // A small cut also works on short wall runs.
+                opening.width = 0.3;
+                opening.height = 0.3;
+            }
+            let start = opening_slot(wall, opening.width);
+            let allowed = supports_frame || kind == Fitting::Void;
+            let available = start.is_some() && opening.sill + opening.height <= height + 1e-9;
+            let message = if allowed {
+                format!(
+                    "Reserve um trecho de {:.2} m e altura de {:.2} m. Também é possível ajustar um vão livre e convertê-lo em esquadria.",
+                    opening.width,
+                    opening.sill + opening.height
+                )
+            } else {
+                "Use uma parede de seção vertical para inserir esquadrias.".to_owned()
+            };
+            if ui
+                .add_enabled(allowed && available, egui::Button::new(kind.label()))
+                .on_disabled_hover_text(message)
+                .clicked()
                 && let Some(start) = start
             {
-                wall.openings.push(Opening {
-                    start,
-                    width,
-                    sill,
-                    height: h,
-                });
+                opening.start = start;
+                wall.openings.push(opening);
             }
         }
     });
@@ -568,18 +705,36 @@ fn edit_openings(ui: &mut egui::Ui, wall: &mut Wall, height: f64) {
     for (i, o) in wall.openings.iter_mut().enumerate() {
         ui.push_id(i, |ui| {
             ui.separator();
-            ui.horizontal(|ui| {
-                ui.strong(format!("Vão {}", i + 1));
-                if ui.small_button("Excluir abertura").clicked() {
+            ui.horizontal_wrapped(|ui| {
+                ui.strong((i + 1).to_string());
+                let mut kind = o.sash.kind;
+                for choice in [Fitting::Door, Fitting::Window, Fitting::Void] {
+                    ui.add_enabled_ui(supports_frame || choice == Fitting::Void, |ui| {
+                        ui.selectable_value(&mut kind, choice, choice.label());
+                    });
+                }
+                if kind != o.sash.kind {
+                    o.sash = kind.sash();
+                }
+                if ui
+                    .small_button("Excluir")
+                    .on_hover_text("Fechar a abertura na parede")
+                    .clicked()
+                {
                     remove = Some(i);
                 }
             });
             ui.horizontal_wrapped(|ui| {
+                let bottom = if o.sash.kind == Fitting::Window {
+                    "Peitoril "
+                } else {
+                    "Base "
+                };
                 for (label, x, minimum) in [
                     ("Largura ", &mut o.width, 0.001),
                     ("Altura ", &mut o.height, 0.001),
                     ("Do início ", &mut o.start, 0.),
-                    ("Peitoril ", &mut o.sill, 0.),
+                    (bottom, &mut o.sill, 0.),
                 ] {
                     ui.add(
                         egui::DragValue::new(x)
@@ -589,11 +744,23 @@ fn edit_openings(ui: &mut egui::Ui, wall: &mut Wall, height: f64) {
                             .suffix(" m"),
                     );
                 }
+                if o.sash.kind != Fitting::Void {
+                    ui.add(
+                        egui::DragValue::new(&mut o.sash.frame_m)
+                            .prefix("Marco ")
+                            .range(0.005..=0.5)
+                            .speed(0.005)
+                            .suffix(" m"),
+                    );
+                }
             });
+            if o.sash.kind != Fitting::Void {
+                edit_sash(ui, o);
+            }
         });
     }
-    if let Some(index) = remove {
-        wall.openings.remove(index);
+    if let Some(i) = remove {
+        wall.openings.remove(i);
     }
 }
 
@@ -616,6 +783,7 @@ mod tests {
         for width in [0.9, 1.2] {
             let start = opening_slot(&wall, width).unwrap();
             wall.openings.push(Opening {
+                sash: Default::default(),
                 start,
                 width,
                 sill: 0.,

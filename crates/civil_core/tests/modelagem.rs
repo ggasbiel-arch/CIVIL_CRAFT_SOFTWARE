@@ -67,6 +67,7 @@ fn concave_face_sweeps_both_ways_in_every_plane() {
 fn wall_opening_reaches_3d_section_and_hatch() {
     let mut w = wall();
     w.openings.push(Opening {
+        sash: Default::default(),
         start: 1.,
         width: 1.,
         sill: 0.8,
@@ -206,6 +207,7 @@ fn net_volume_and_storey_display_follow_cut_height() {
     w.height_m = 6.;
     w.show_intersected_stories = true;
     w.openings.push(Opening {
+        sash: Default::default(),
         start: 1.,
         width: 1.,
         sill: 0.8,

@@ -136,6 +136,12 @@ impl StudioApp {
                 {
                     ui.separator();
                     match element {
+                        civil_core::Element::Part(p) => {
+                            ui.strong(p.tool.name());
+                            if ui.button("Editar elemento").clicked() {
+                                self.toolbox.edit = Some(p.clone());
+                            }
+                        }
                         civil_core::Element::Wall(w) => {
                             if ui.button("Editar parede").clicked() {
                                 self.wall_editor = Some(w.clone());
@@ -200,6 +206,17 @@ impl StudioApp {
         }
         if kind == FloorPlan {
             camera.grid(rect, painter);
+        }
+        self.toolbox
+            .paint_images(&self.project, &drawing, painter, |a| camera.screen(rect, a));
+        for (p, text, _) in &drawing.labels {
+            painter.text(
+                camera.screen(rect, *p),
+                egui::Align2::CENTER_CENTER,
+                text,
+                egui::FontId::proportional(14.),
+                Color32::WHITE,
+            );
         }
         for edge in drawing.lines {
             painter.line_segment(
@@ -337,6 +354,10 @@ impl StudioApp {
     pub(super) fn show_guide(&mut self, ctx: &egui::Context) {
         egui::Window::new("Guia de uso").open(&mut self.help_open).default_width(415.).show(ctx,|ui|{
             for (title,body) in [
+                ("Caixa de ferramentas","Pressione K ou clique em Ver todas. Escolha um grupo ou procure pelo nome. Em Configurar, ajuste as próximas peças. Para mudar uma peça já desenhada, use Selecionar e clique duas vezes nela."),
+                ("Inserir portas e janelas","Em Aberturas, escolha Porta ou Janela e clique sobre uma parede. Para alterar a abertura, use Editar parede e abra Aberturas. Confira o resultado em Modelo 3D."),
+                ("Concluir um percurso","Marque os pontos do caminho e pressione Enter. Para uma zona ou trama, marque três ou mais pontos e clique no primeiro para fechar."),
+                ("Criar uma vista","Em Vistas, escolha Corte, Elevação ou Câmera. Marque os dois pontos e use Abrir vista. O Navegador mantém o acesso à vista."),
                 ("Desenhar em planta","Escolha Retângulo e clique em dois cantos opostos. Para desenhar uma parede, escolha Parede e marque o início e o fim."),
                 ("Dar volume a uma face","Crie uma face fechada. Escolha Puxar, clique na face, mova o mouse e clique novamente. Você também pode digitar a distância em metros e confirmar com Enter."),
                 ("Encontrar o desenho","Use Planta e Modelo 3D acima da área de desenho. No 3D, arraste com o botão direito para girar. Use a roda para aproximar e o botão do meio para deslocar."),

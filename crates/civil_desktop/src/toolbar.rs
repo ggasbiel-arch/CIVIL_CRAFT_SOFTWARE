@@ -2,8 +2,8 @@ use super::*;
 use author::Mode;
 use egui::{Align2, FontId, Key, Modifiers, RichText, Shape, StrokeKind};
 
-#[derive(Clone, Copy, PartialEq)]
-enum Tool {
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(super) enum Tool {
     Select,
     Line,
     Rect,
@@ -13,7 +13,7 @@ enum Tool {
     Pull,
 }
 
-const TOOLS: [(Tool, &str, Key, &str); 7] = [
+pub(super) const TOOLS: [(Tool, &str, Key, &str); 7] = [
     (
         Tool::Select,
         "Selecionar",
@@ -59,7 +59,9 @@ const TOOLS: [(Tool, &str, Key, &str); 7] = [
 ];
 
 fn paint_icon(ui: &egui::Ui, center: Pos2, tool: Tool, ink: Color32) {
-    let p = ui.painter();
+    paint_icon_on(ui.painter(), center, tool, ink);
+}
+pub(super) fn paint_icon_on(p: &egui::Painter, center: Pos2, tool: Tool, ink: Color32) {
     let fill = Color32::from_rgb(170, 212, 201);
     let at = |x, y| center + egui::vec2(x, y);
     let stroke = Stroke::new(1.8, ink);
@@ -218,11 +220,12 @@ impl StudioApp {
             Some(Mode::Rect) => Some(Tool::Rect),
             Some(Mode::Arc) => Some(Tool::Arc),
             Some(Mode::Face) => Some(Tool::Face),
+            Some(Mode::Kit(_)) => None,
             Some(_) => Some(Tool::Wall),
         }
     }
 
-    fn choose_tool(&mut self, tool: Tool) {
+    pub(super) fn choose_tool(&mut self, tool: Tool) {
         if self.selected_tool() == Some(tool) {
             return;
         }
@@ -291,6 +294,7 @@ impl StudioApp {
             self.cad.pull = Some(Default::default());
         }
         self.wall_editor = None;
+        self.toolbox.edit = None;
         self.cad.step(&mut self.project, forward);
         self.status = if forward {
             "Edição refeita."
@@ -301,7 +305,9 @@ impl StudioApp {
     }
 
     fn tool_shortcuts(&mut self, ui: &mut egui::Ui) {
-        if ui.ctx().egui_wants_keyboard_input()
+        if self.toolbox.open
+            || self.toolbox.edit.is_some()
+            || ui.ctx().egui_wants_keyboard_input()
             || self.pending_document.is_some()
             || egui::Popup::is_any_open(ui.ctx())
         {
@@ -323,7 +329,9 @@ impl StudioApp {
         } else if pressed(cmd, Key::Z) {
             self.step_model_history(false);
         } else if ui.input(|i| i.modifiers.is_none()) {
-            if pressed(Modifiers::NONE, Key::O)
+            if pressed(Modifiers::NONE, Key::K) {
+                self.toolbox.open = true;
+            } else if pressed(Modifiers::NONE, Key::O)
                 || (self.orbit_tool && pressed(Modifiers::NONE, Key::Escape))
             {
                 self.toggle_orbit();
@@ -377,6 +385,11 @@ impl StudioApp {
                         }
                     });
                     ui.menu_button("Ferramentas", |ui| {
+                        if ui.button("Caixa de ferramentas    K").clicked() {
+                            self.toolbox.open = true;
+                            ui.close();
+                        }
+                        ui.separator();
                         if ui
                             .button("Retângulo com medidas")
                             .on_hover_text("Definir largura, profundidade e altura do sólido")
@@ -508,6 +521,8 @@ impl StudioApp {
                             self.choose_tool(tool);
                         }
                     }
+                    ui.separator();
+                    self.toolbox_button(ui);
                     ui.separator();
                     ui.vertical(|ui| {
                         for (label, forward, enabled) in [

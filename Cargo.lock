@@ -597,6 +597,7 @@ dependencies = [
 name = "civil_core"
 version = "0.1.0"
 dependencies = [
+ "image",
  "serde",
  "serde_json",
 ]
@@ -1567,6 +1568,8 @@ dependencies = [
  "num-traits",
  "png",
  "tiff",
+ "zune-core",
+ "zune-jpeg",
 ]
 
 [[package]]

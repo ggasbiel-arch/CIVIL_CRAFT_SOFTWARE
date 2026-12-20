@@ -23,15 +23,27 @@ pub struct DrawingLine {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct VectorDrawing {
+    pub labels: Vec<(Point2, String, String)>,
+    pub wall_contour_end: usize,
+    pub images: Vec<([Point2; 2], String)>,
     pub title: String,
     pub lines: Vec<DrawingLine>,
 }
 
 impl VectorDrawing {
     pub fn bounds(&self) -> Option<(Point2, Point2)> {
-        let first = self.lines.first()?;
-        let mut low = first.start;
-        let mut high = first.start;
+        let mut low = self
+            .lines
+            .first()
+            .map(|l| l.start)
+            .or_else(|| self.labels.first().map(|x| x.0))?;
+        let mut high = low;
+        for (p, _, _) in &self.labels {
+            for axis in 0..2 {
+                low[axis] = low[axis].min(p[axis]);
+                high[axis] = high[axis].max(p[axis]);
+            }
+        }
         for line in &self.lines {
             for p in [line.start, line.end] {
                 for axis in 0..2 {
@@ -73,7 +85,7 @@ fn base_z(project: &Project, level_id: &str) -> f64 {
 pub(crate) fn outline(element: &Element) -> Vec<Point2> {
     match element {
         Element::Wall(w) => w.strip(0., w.thickness_m, 0., w.length_m()).to_vec(),
-        Element::Sketch(_) => vec![],
+        Element::Sketch(_) | Element::Part(_) => vec![],
         Element::Slab(s) => s.polygon.clone(),
         Element::Extrusion(s) => s.outline(),
     }
@@ -86,10 +98,35 @@ fn vertical_limits(project: &Project, element: &Element) -> (f64, f64) {
             z + w.base_offset_m,
             z + w.base_offset_m + project.wall_height(w).unwrap_or(w.height_m),
         ),
-        Element::Sketch(_) => (z, z),
+        Element::Sketch(_) | Element::Part(_) => (z, z),
         Element::Slab(s) => (z - s.thickness_m, z),
         Element::Extrusion(s) => s.limits(z),
     }
+}
+
+/// Clip to the interval between the observer and the depth handle of an
+/// interior elevation. Ordinary façades keep their full projection.
+pub(crate) fn clip_depth(mut edge: ModelEdge, view: &Viewpoint) -> Option<ModelEdge> {
+    let Some(depth) = view.depth_m else {
+        return Some(edge);
+    };
+    let (s, c) = view.camera.yaw_deg.to_radians().sin_cos();
+    let project = |p: Point3| s * (p[0] - view.marker[0]) + c * (p[1] - view.marker[1]);
+    let a = project(edge.start);
+    let b = project(edge.end);
+    if a.max(b) < -1e-8 || a.min(b) > depth + 1e-8 {
+        return None;
+    }
+    if (a - b).abs() > 1e-10 {
+        let at = |v: f64| {
+            std::array::from_fn(|i| {
+                edge.start[i] + (edge.end[i] - edge.start[i]) * ((v - a) / (b - a))
+            })
+        };
+        let pair = [at(a.clamp(0., depth)), at(b.clamp(0., depth))];
+        [edge.start, edge.end] = pair;
+    }
+    Some(edge)
 }
 
 pub fn model_wireframe(project: &Project) -> Vec<ModelEdge> {
@@ -109,6 +146,29 @@ pub fn legacy_wireframe(project: &Project) -> Vec<ModelEdge> {
 fn wireframe<'a>(project: &Project, elements: impl Iterator<Item = &'a Element>) -> Vec<ModelEdge> {
     let mut out = Vec::new();
     for element in elements {
+        let shape = match element {
+            Element::Part(p) => p
+                .shape(project.level_elevation(&p.level_id))
+                .unwrap_or_default(),
+            Element::Wall(w) => w.fitting_shape_at(
+                project.level_elevation(&w.level_id),
+                project.wall_height(w).unwrap_or(w.height_m),
+            ),
+            _ => Default::default(),
+        };
+        for (index, poly) in shape.faces.into_iter().enumerate() {
+            let seams = shape.seams.get(&index);
+            for i in 0..poly.len() {
+                if seams.is_some_and(|s| s.contains(&i)) {
+                    continue;
+                }
+                out.push(ModelEdge {
+                    start: poly[i],
+                    end: poly[(i + 1) % poly.len()],
+                    element_id: element.id().to_owned(),
+                });
+            }
+        }
         if let Element::Sketch(s) = element {
             let z = project.level_elevation(&s.level_id);
             for [start, end] in s.edges(z) {
@@ -219,6 +279,9 @@ fn section_interval(poly: &[Point2], marker: Point2, yaw_rad: f64) -> Option<(f6
 /// an elevation shows the projected wireframe, WITHOUT occlusion calculation.
 pub fn render_viewpoint(project: &Project, viewpoint: &Viewpoint) -> VectorDrawing {
     let mut drawing = VectorDrawing {
+        labels: Vec::new(),
+        wall_contour_end: 0,
+        images: Vec::new(),
         title: viewpoint.title.clone(),
         lines: Vec::new(),
     };
@@ -238,6 +301,21 @@ pub fn render_viewpoint(project: &Project, viewpoint: &Viewpoint) -> VectorDrawi
                             drawing.edge([a[0], a[1]], [b[0], b[1]], &s.id);
                         }
                     }
+                    Element::Part(p) => {
+                        if let Ok(s) = p.shape(project.level_elevation(&p.level_id)) {
+                            if p.figure.is_some() {
+                                drawing
+                                    .images
+                                    .push(([p.points[0], p.points[1]], p.id.clone()));
+                            }
+                            for [a, b] in s.lines {
+                                drawing.edge(a, b, &p.id);
+                            }
+                            for (pt, text) in s.labels {
+                                drawing.labels.push((pt, text, p.id.clone()));
+                            }
+                        }
+                    }
                     Element::Wall(_) => {}
                     _ => drawing.polygon(&outline(element), element.id()),
                 }
@@ -254,12 +332,45 @@ pub fn render_viewpoint(project: &Project, viewpoint: &Viewpoint) -> VectorDrawi
                     drawing.polygon(&f.polygon, &f.wall_id);
                 }
             }
+            drawing.wall_contour_end = drawing.lines.len();
+            // Symbols are drawn after the closed wall contours.
+            for e in &project.elements {
+                if let Element::Wall(w) = e
+                    && viewpoint.level_id.as_ref().is_none_or(|l| l == &w.level_id)
+                {
+                    let s = w.fitting_shape_at(
+                        project.level_elevation(&w.level_id),
+                        project.wall_height(w).unwrap_or(w.height_m),
+                    );
+                    for [a, b] in s.lines {
+                        drawing.edge(a, b, &w.id);
+                    }
+                }
+            }
         }
         ViewpointKind::Section => {
             let yaw = viewpoint.camera.yaw_deg.to_radians();
             let marker = [viewpoint.marker[0], viewpoint.marker[1]];
             for element in &project.elements {
                 let surfaces = match element {
+                    Element::Part(p) => Some(
+                        p.shape(project.level_elevation(&p.level_id))
+                            .unwrap_or_default()
+                            .faces,
+                    ),
+                    Element::Wall(w)
+                        if matches!(w.section, crate::wall_section::Section::Vertical) =>
+                    {
+                        let base = project.level_elevation(&w.level_id);
+                        let h = project.wall_height(w).unwrap_or(w.height_m);
+                        for s in w.parts(h) {
+                            if let Some((l, r)) = section_interval(&s.profile, marker, yaw) {
+                                let (b, t) = s.limits(base);
+                                drawing.polygon(&[[l, b], [r, b], [r, t], [l, t]], &w.id);
+                            }
+                        }
+                        Some(w.fitting_shape_at(base, h).faces)
+                    }
                     Element::Sketch(s) => Some(
                         s.surfaces(project.level_elevation(&s.level_id))
                             .into_iter()
@@ -304,16 +415,6 @@ pub fn render_viewpoint(project: &Project, viewpoint: &Viewpoint) -> VectorDrawi
                     }
                     continue;
                 }
-                if let Element::Wall(w) = element {
-                    let base = project.level_elevation(&w.level_id);
-                    for s in w.parts(project.wall_height(w).unwrap_or(w.height_m)) {
-                        if let Some((l, r)) = section_interval(&s.profile, marker, yaw) {
-                            let (b, t) = s.limits(base);
-                            drawing.polygon(&[[l, b], [r, b], [r, t], [l, t]], &w.id);
-                        }
-                    }
-                    continue;
-                }
                 let poly = outline(element);
                 if let Some((min, max)) = section_interval(&poly, marker, yaw) {
                     let (z0, z1) = vertical_limits(project, element);
@@ -325,7 +426,10 @@ pub fn render_viewpoint(project: &Project, viewpoint: &Viewpoint) -> VectorDrawi
             let yaw = viewpoint.camera.yaw_deg.to_radians();
             let right = [yaw.cos(), -yaw.sin()];
             let marker = [viewpoint.marker[0], viewpoint.marker[1]];
-            for edge in model_wireframe(project) {
+            for edge in model_wireframe(project)
+                .into_iter()
+                .filter_map(|e| clip_depth(e, viewpoint))
+            {
                 let proj = |p: Point3| {
                     [
                         (p[0] - marker[0]) * right[0] + (p[1] - marker[1]) * right[1],
@@ -336,6 +440,45 @@ pub fn render_viewpoint(project: &Project, viewpoint: &Viewpoint) -> VectorDrawi
             }
         }
         ViewpointKind::ThreeD => {} // 3D rendered by viewport camera, not flattened in sheets.
+    }
+    if let Some([lo, hi]) = viewpoint.crop {
+        let inside = |p: Point2| (0..2).all(|i| lo[i] <= p[i] && p[i] <= hi[i]);
+        let keep = |id: &str| viewpoint.source.as_deref() != Some(id);
+        drawing.lines.retain_mut(|line| {
+            if !keep(&line.element_id) {
+                return false;
+            }
+            for i in 0..2 {
+                let a = line.start[i];
+                let b = line.end[i];
+                if a.min(b) > hi[i] || a.max(b) < lo[i] {
+                    return false;
+                }
+                let at = |value: f64| {
+                    std::array::from_fn(|j| {
+                        line.start[j] + (line.end[j] - line.start[j]) * ((value - a) / (b - a))
+                    })
+                };
+                let u = if a < lo[i] || a > hi[i] {
+                    at(a.clamp(lo[i], hi[i]))
+                } else {
+                    line.start
+                };
+                let v = if b < lo[i] || b > hi[i] {
+                    at(b.clamp(lo[i], hi[i]))
+                } else {
+                    line.end
+                };
+                line.start = u;
+                line.end = v;
+            }
+            line.start != line.end
+        });
+        drawing.wall_contour_end = 0;
+        drawing.labels.retain(|(at, _, id)| keep(id) && inside(*at));
+        drawing
+            .images
+            .retain(|([a, b], _)| inside(*a) && inside(*b));
     }
     drawing
 }
@@ -423,6 +566,11 @@ fn pdf_literal(text: &str) -> String {
             '–' | '—' => b'-',
             '‘' | '’' => b'\'',
             '“' | '”' => b'"',
+            '²' => 178,
+            '³' => 179,
+            '°' => 176,
+            '×' => 215,
+            '±' => 177,
             ascii if ascii.is_ascii() => ascii as u8,
             _ => b'?',
         };
@@ -460,9 +608,35 @@ pub fn render_saved_view(project: &Project, saved: &SavedView) -> Result<VectorD
         .find(|v| v.id == saved.viewpoint_id)
         .ok_or("Ponto de vista salvo não encontrado")?;
     if viewpoint.kind != ViewpointKind::ThreeD {
-        return Ok(render_viewpoint(project, viewpoint));
+        let mut drawing = render_viewpoint(project, viewpoint);
+        let guides: std::collections::HashSet<_> = project
+            .elements
+            .iter()
+            .filter_map(|e| match e {
+                Element::Part(p)
+                    if matches!(
+                        p.tool,
+                        crate::kit::Tool::Draft(crate::drafting::DraftTool::Hotspot)
+                            | crate::kit::Tool::Camera
+                    ) =>
+                {
+                    Some(p.id.as_str())
+                }
+                _ => None,
+            })
+            .collect();
+        drawing
+            .lines
+            .retain(|l| !guides.contains(l.element_id.as_str()));
+        drawing
+            .labels
+            .retain(|(_, _, id)| !guides.contains(id.as_str()));
+        return Ok(drawing);
     }
     let mut drawing = VectorDrawing {
+        labels: Vec::new(),
+        wall_contour_end: 0,
+        images: Vec::new(),
         title: saved.title.clone(),
         lines: Vec::new(),
     };
@@ -644,6 +818,32 @@ pub fn export_sheet_pdf(project: &Project, sheet: &Sheet) -> Result<Vec<u8>, Str
             cmd.push_str(&format!(
                 "q\n{left:.3} {clip_bottom:.3} {width:.3} {height:.3} re W n\n"
             ));
+            for (bounds, id) in &drawing.images {
+                if let Some(fig) = project.elements.iter().find_map(|e| match e {
+                    Element::Part(p) if p.id == *id => p.figure.as_ref(),
+                    _ => None,
+                }) {
+                    let a = to_pdf(bounds[0]);
+                    let b = to_pdf(bounds[1]);
+                    let (rgba, [w, h]) = fig.pixels();
+                    use std::fmt::Write;
+                    let _ = writeln!(
+                        cmd,
+                        "q {:.3} 0 0 {:.3} {:.3} {:.3} cm BI /W {w} /H {h} /CS /RGB /BPC 8 /F /AHx ID",
+                        (b[0] - a[0]).abs(),
+                        (b[1] - a[1]).abs(),
+                        a[0].min(b[0]),
+                        a[1].min(b[1])
+                    );
+                    for px in rgba.as_chunks::<4>().0 {
+                        for &c in &px[..3] {
+                            let value = 255 - (255 - u32::from(c)) * u32::from(px[3]) / 255;
+                            let _ = write!(cmd, "{value:02x}");
+                        }
+                    }
+                    cmd.push_str(">\nEI Q\n");
+                }
+            }
             let color = saved.graphics.color();
             let line_weight = saved.graphics.line_width_mm * PT_PER_MM;
             if source.kind == ViewpointKind::Section && !is_3d {
@@ -668,6 +868,17 @@ pub fn export_sheet_pdf(project: &Project, sheet: &Sheet) -> Result<Vec<u8>, Str
                 let a = to_pdf(segment.start);
                 let b = to_pdf(segment.end);
                 pdf_line(&mut cmd, a[0], a[1], b[0], b[1]);
+            }
+
+            for (at, label, _) in &drawing.labels {
+                let [x, y] = to_pdf(*at);
+                pdf_text(
+                    &mut cmd,
+                    x - 1.9 * label.chars().count() as f64,
+                    y - 2.5,
+                    8.,
+                    label,
+                );
             }
 
             // Dimension values are computed in model metres, not PDF pixels.
