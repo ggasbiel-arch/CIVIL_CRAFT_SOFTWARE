@@ -155,7 +155,7 @@ pub fn derived_dimensions(project: &Project, point: &Viewpoint) -> Vec<Dimension
                     continue;
                 }
                 match e {
-                    Element::Sketch(_) => {}
+                    Element::Part(_) | Element::Sketch(_) => {}
                     Element::Wall(w) => {
                         let d = (w.end[0] - w.start[0]).hypot(w.end[1] - w.start[1]);
                         if d > 0.001 {
@@ -304,7 +304,7 @@ fn point_in_polygon(p: Point2, polygon: &[Point2]) -> bool {
 }
 fn prism(element: &Element, z: f64) -> (Vec<Point2>, f64, f64) {
     match element {
-        Element::Wall(_) | Element::Sketch(_) => (Vec::new(), z, z),
+        Element::Wall(_) | Element::Part(_) | Element::Sketch(_) => (Vec::new(), z, z),
         Element::Slab(s) => (s.polygon.clone(), z - s.thickness_m, z),
         Element::Extrusion(s) => {
             let (lo, hi) = s.limits(z);
@@ -369,6 +369,7 @@ fn occluders(project: &Project) -> Vec<Occluder> {
     for e in &project.elements {
         let z = project.level_elevation(e.level_id());
         let surfaces = match e {
+            Element::Part(p) => p.shape(z).unwrap_or_default().faces,
             Element::Sketch(s) => s.surfaces(z).into_iter().map(|(_, p)| p).collect(),
             Element::Wall(w) => {
                 let h = project.wall_height(w).unwrap_or(w.height_m);
@@ -377,9 +378,10 @@ fn occluders(project: &Project) -> Vec<Occluder> {
                         let (lo, hi) = part.limits(z);
                         out.push(Occluder::Prism(part.profile, lo, hi));
                     }
-                    continue;
+                    w.fitting_shape_at(z, h).faces
+                } else {
+                    w.surfaces(h, z)
                 }
-                w.surfaces(h, z)
             }
             _ => {
                 let (p, b, t) = prism(e, z);
@@ -441,6 +443,9 @@ pub fn hidden_line_drawing(
     view: &Viewpoint,
 ) -> VectorDrawing {
     let mut drawing = VectorDrawing {
+        labels: vec![],
+        wall_contour_end: 0,
+        images: Vec::new(),
         title: saved.title.clone(),
         lines: Vec::new(),
     };
@@ -465,7 +470,10 @@ pub fn hidden_line_drawing(
     };
     let scene = occluders(project);
     let segments = 12;
-    for edge in model_wireframe(project) {
+    for edge in model_wireframe(project)
+        .into_iter()
+        .filter_map(|e| crate::documentation::clip_depth(e, view))
+    {
         let mut open: Option<Point3> = None;
         let mut last = edge.start;
         for i in 0..segments {
@@ -485,9 +493,15 @@ pub fn hidden_line_drawing(
                     camera_eye
                 }
             } else {
+                let dist = if view.depth_m.is_some() {
+                    (sample[0] - view.marker[0]) * normal[0]
+                        + (sample[1] - view.marker[1]) * normal[1]
+                } else {
+                    10_000.
+                };
                 [
-                    sample[0] - normal[0] * 10_000.0,
-                    sample[1] - normal[1] * 10_000.0,
+                    sample[0] - normal[0] * dist,
+                    sample[1] - normal[1] * dist,
                     sample[2],
                 ]
             };
@@ -589,6 +603,9 @@ mod tests {
     #[test]
     fn section_hatches_are_clipped_to_cut_rectangle() {
         let drawing = VectorDrawing {
+            labels: vec![],
+            wall_contour_end: 0,
+            images: Vec::new(),
             title: "Corte".into(),
             lines: vec![
                 DrawingLine {

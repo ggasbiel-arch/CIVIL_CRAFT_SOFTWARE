@@ -275,6 +275,15 @@ impl RectangleTool {
                 Stroke::new(1.6, Color32::LIGHT_GRAY),
             );
         }
+        for (p, text, _) in &drawing.labels {
+            painter.text(
+                screen(*p),
+                egui::Align2::CENTER_CENTER,
+                text,
+                egui::FontId::proportional(14.),
+                Color32::WHITE,
+            );
+        }
         let reference = match self.phase {
             Draft::First => [0.; 2],
             Draft::Opposite { first } | Draft::Review { first, .. } => first,
@@ -784,6 +793,9 @@ mod tests {
             assert!(length(bad, "L").is_err());
         }
         let d = VectorDrawing {
+            labels: vec![],
+            wall_contour_end: 0,
+            images: Vec::new(),
             title: String::new(),
             lines: vec![],
         };

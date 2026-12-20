@@ -231,7 +231,7 @@ impl StudioApp {
                 .workspace
                 .viewpoints
                 .iter()
-                .any(|v| v.id == id && v.kind == ViewpointKind::ThreeD)
+                .any(|v| v.id == id && v.kind == ViewpointKind::ThreeD && v.source.is_none())
             {
                 self.frame_model();
             }
@@ -681,6 +681,7 @@ impl StudioApp {
                             civil_core::sketch::Kind::Arc => "Arco",
                             civil_core::sketch::Kind::Face => "Face",
                         },
+                        civil_core::Element::Part(p) => p.tool.name(),
                         civil_core::Element::Wall(_) => "Parede",
                         civil_core::Element::Slab(_) => "Laje",
                         civil_core::Element::Extrusion(_) => "Volume",

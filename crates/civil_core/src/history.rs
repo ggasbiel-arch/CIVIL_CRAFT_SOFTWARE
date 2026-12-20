@@ -81,6 +81,51 @@ impl SolidHistory {
             return Err(e);
         }
         self.undo.push(vec![edit]);
+        project.refresh_markers();
+        self.redo.clear();
+        Ok(())
+    }
+    /// Apply one coordinated set of changes, e.g. a window on each side of a corner.
+    pub fn change_group(
+        &mut self,
+        project: &mut Project,
+        changes: Vec<(String, Option<Element>)>,
+    ) -> Result<(), String> {
+        let mut seen = std::collections::HashSet::new();
+        let mut edits = Vec::new();
+        for (id, after) in changes {
+            if !seen.insert(id.clone()) || after.as_ref().is_some_and(|e| e.id() != id) {
+                return Err("Referência repetida ou alterada.".into());
+            }
+            let index = project
+                .elements
+                .iter()
+                .position(|e| e.id() == id)
+                .ok_or("Elemento ausente.")?;
+            let before = Some(project.elements[index].clone());
+            if before != after {
+                edits.push(Edit {
+                    index,
+                    before,
+                    after,
+                });
+            }
+        }
+        if edits.is_empty() {
+            return Ok(());
+        }
+        edits.sort_by_key(|e| std::cmp::Reverse(e.index));
+        for e in &edits {
+            e.apply(project, true);
+        }
+        if let Err(err) = project.validate() {
+            for e in edits.iter().rev() {
+                e.apply(project, false);
+            }
+            return Err(err);
+        }
+        self.undo.push(edits);
+        project.refresh_markers();
         self.redo.clear();
         Ok(())
     }
@@ -129,6 +174,7 @@ impl SolidHistory {
             return Err(e);
         }
         self.undo.push(edits);
+        project.refresh_markers();
         self.redo.clear();
         Ok(())
     }
@@ -144,6 +190,7 @@ impl SolidHistory {
                 self.undo.push(edit);
                 return;
             }
+            project.refresh_markers();
             self.redo.push(edit);
         }
     }
@@ -159,6 +206,7 @@ impl SolidHistory {
                 self.redo.push(edit);
                 return;
             }
+            project.refresh_markers();
             self.undo.push(edit);
         }
     }

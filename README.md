@@ -2,6 +2,19 @@
 
 Software CAD/BIM independente, separado do Projeto 1 (plugin SketchUp).
 
+## Caixa de ferramentas
+
+Pressione **K** ou clique em **Ver todas** na barra. Há 74 entradas distribuídas por sete grupos, incluindo as ferramentas da barra principal. A busca aceita termos como “telhado”, “piso” e “hachura”. As miniaturas mostram as formas padrão.
+
+1. Em **Construção**, escolha **Laje** e marque os cantos opostos. Para recortar a laje, escolha **Aberturas → Abertura na laje** e clique no centro desejado.
+2. Para as paredes, use **Parede → Forma da parede → Recinto**. Em **Aberturas**, escolha **Porta** ou **Janela** e clique sobre a parede. Confira o resultado em **Modelo 3D**.
+3. Escolha **Selecionar** e dê dois cliques no elemento em planta para mudar as medidas. Para percursos e contornos, **Enter** conclui o desenho e **Esc** cancela.
+4. Em **Vistas**, posicione uma câmera ou um corte e clique em **Abrir vista**. A vista passa a aparecer no Navegador.
+
+Veja a [relação de ferramentas e limites por grupo](docs/COBERTURA_DAS_FERRAMENTAS.md), com as páginas consultadas da referência brasileira. A implementação cobre operações iniciais de construção, desenho, documentação e instalações. As peças de instalações são independentes e os símbolos de estrutura não realizam cálculos.
+
+Projetos anteriores continuam legíveis. Para preservar uma cópia compatível com versões antigas, use **Arquivo → Salvar como** antes de acrescentar novos tipos de elemento.
+
 ## Primeiros passos
 
 Um projeto novo abre na planta do térreo. Os cartões **Parede**, **Retângulo** e **Linha** ativam a ferramenta escolhida. A barra de desenho também dá acesso a **Selecionar**, **Arco**, **Face** e **Puxar**. Passe o mouse sobre um ícone para conferir o atalho.
@@ -65,15 +78,15 @@ A etapa E1 adiciona ao código atual: câmeras ortogonais, perspectiva, perspect
 
 Documentação detalhada: [Câmeras, cenas e publicador](docs/CAMERAS_CENAS_E_PUBLICADOR.md).
 
-## Limpeza anterior da base
+## Histórico anterior à caixa de ferramentas
 
 As ferramentas provisórias de teste de **parede, janela e piso/laje** foram removidas. O starter possuía desenho de paredes por clique, prévias ilustrativas de paredes e lajes, quantitativos brutos demonstrativos e a casa piloto. Esses recursos não constituíam ferramentas BIM definitivas. Não havia uma ferramenta real de janela nessa base.
 
-O aplicativo inicia com **um projeto vazio**. Oferece uma viewport de grade projetada, câmeras orbitáveis, um navegador com três mapas e salvamento de cenas. A geometria BIM definitiva ainda não está integrada.
+O aplicativo inicia com **um projeto vazio**. Oferece uma viewport de grade projetada, câmeras orbitáveis, um navegador com três mapas e salvamento de cenas. Essa configuração inicial foi substituída pelas ferramentas descritas no início deste guia.
 
-Preservamos no núcleo Rust o schema experimental com tipos legados de parede/laje para **abrir arquivos antigos sem descartar seus dados**, e agora permitimos sua visualização/documentação somente leitura, sem ferramentas de criação. O grafo numérico paramétrico e os utilitários Python de validação também permanecem disponíveis.
+O núcleo Rust mantém tipos legados de parede e laje para abrir arquivos antigos. A nova laje paramétrica usa o tipo de elemento `part`. O grafo numérico paramétrico e os utilitários Python de validação também permanecem disponíveis.
 
-**Ainda não implementado:** kernel CAD B-Rep, edição de sólidos BIM avançada, editor visual por nós, importadores SKP/RFA/GSM/IFC, ferramentas BIM definitivas de paredes/pisos/janelas, cotas executivas completas e análise estrutural validada.
+**Ainda não implementado:** kernel CAD B-Rep, edição de sólidos BIM avançada, editor visual por nós, importadores SKP/RFA/GSM/IFC, bibliotecas completas de componentes, cotas executivas completas e análise estrutural validada.
 
 ## Objetivo do produto
 

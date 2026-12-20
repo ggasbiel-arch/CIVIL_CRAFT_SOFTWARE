@@ -234,6 +234,8 @@ struct Face {
     mean_depth: f64,
     shade: u8,
     boundary: Option<[bool; 3]>,
+    fitting: bool,
+    seams: Option<[usize; 2]>,
 }
 
 impl Face {
@@ -413,13 +415,32 @@ impl Cad {
                     id: s.id.clone(),
                     shade,
                     boundary: None,
+                    fitting: false,
+                    seams: None,
                 });
             }
         }
         for e in &project.elements {
             let z = project.level_elevation(e.level_id());
             let mut outline = std::collections::HashSet::new();
+            let fitting = matches!(e,Element::Wall(w) if matches!(w.section,civil_core::wall_section::Section::Vertical));
+            let mut seams = std::collections::BTreeMap::new();
             let surfaces = match e {
+                Element::Part(p) => {
+                    let shape = p.shape(z).unwrap_or_default();
+                    seams = shape.seams;
+                    shape
+                        .faces
+                        .into_iter()
+                        .map(|poly| (PrismFace::Top, poly))
+                        .collect()
+                }
+                Element::Wall(w) if fitting => w
+                    .fitting_shape_at(z, project.wall_height(w).unwrap_or(w.height_m))
+                    .faces
+                    .into_iter()
+                    .map(|poly| (PrismFace::Top, poly))
+                    .collect(),
                 Element::Sketch(original) => {
                     let sketch = moved
                         .as_ref()
@@ -442,7 +463,7 @@ impl Cad {
                 }
                 _ => continue,
             };
-            for (face, world) in surfaces {
+            for (index, (face, world)) in surfaces.into_iter().enumerate() {
                 let mut points = vec![];
                 let mut depths = vec![];
                 for p in &world {
@@ -463,7 +484,12 @@ impl Cad {
                 if area.abs() < 1e-5 {
                     continue;
                 }
-                if area < 0. {
+                // Deck faces are outward wound. Do not project the underside
+                // over the visible skin when sorting the strips around a hole.
+                if !seams.is_empty() && !self.wire && area > 0. {
+                    continue;
+                }
+                if area < 0. && seams.is_empty() {
                     points.reverse();
                     depths.reverse();
                 }
@@ -480,15 +506,28 @@ impl Cad {
                 } else {
                     None
                 };
+                let shade = if matches!(e, Element::Part(_)) || fitting {
+                    let a = world[0];
+                    let u = world[1];
+                    let v = world[2];
+                    let [x, y, z] = std::array::from_fn(|i| u[i] - a[i]);
+                    let [i, j, k] = std::array::from_fn(|i| v[i] - a[i]);
+                    let (nx, ny, nz) = (y * k - z * j, z * i - x * k, x * j - y * i);
+                    (115.
+                        + 70. * (0.38 * nx - 0.46 * ny + 0.8 * nz).abs()
+                            / nx.hypot(ny).hypot(nz).max(1e-12)) as u8
+                } else if matches!(face, PrismFace::Side(..)) {
+                    141
+                } else {
+                    178
+                };
                 faces.push(Face {
+                    fitting,
+                    seams: seams.get(&index).copied(),
                     boundary,
                     id: e.id().to_owned(),
                     face,
-                    shade: if matches!(face, PrismFace::Side(..)) {
-                        141
-                    } else {
-                        178
-                    },
+                    shade,
                     mean_depth: depths.iter().sum::<f64>() / depths.len() as f64,
                     points,
                     depths,
@@ -539,7 +578,34 @@ impl Cad {
             .elements
             .iter()
             .filter_map(|e| match e {
+                Element::Part(p) => Some((
+                    p.id.as_str(),
+                    p.color.unwrap_or_else(|| crate::toolbox::tone(p.tool)),
+                )),
                 Element::Wall(w) => w.surface_rgb.map(|rgb| (w.id.as_str(), rgb)),
+                _ => None,
+            })
+            .collect();
+        let parts: std::collections::HashSet<_> = project
+            .elements
+            .iter()
+            .filter_map(|e| match e {
+                Element::Part(p) => Some(p.id.as_str()),
+                _ => None,
+            })
+            .collect();
+        let zones: std::collections::HashSet<_> = project
+            .elements
+            .iter()
+            .filter_map(|e| match e {
+                Element::Part(p)
+                    if p.tool
+                        == civil_core::kit::Tool::Building(
+                            civil_core::building::BuildingTool::Zone,
+                        ) =>
+                {
+                    Some(p.id.as_str())
+                }
                 _ => None,
             })
             .collect();
@@ -560,13 +626,21 @@ impl Cad {
             } else if self.wire {
                 Color32::TRANSPARENT
             } else {
-                if let Some(rgb) = wall_colors.get(f.id.as_str()) {
+                if f.fitting {
+                    let b = f.shade;
+                    Color32::from_rgb(b.saturating_add(30), b, b.saturating_sub(30))
+                } else if let Some(rgb) = wall_colors.get(f.id.as_str()) {
                     let [r, g, b] =
                         rgb.map(|c| (u16::from(c) * u16::from(f.shade) / 185).min(255) as u8);
                     Color32::from_rgb(r, g, b)
                 } else {
                     Color32::from_rgb(f.shade - 35, f.shade - 5, f.shade)
                 }
+            };
+            let fill = if zones.contains(f.id.as_str()) && !self.wire {
+                fill.gamma_multiply(0.24)
+            } else {
+                fill
             };
             if let Some(boundary) = f.boundary {
                 let corners = [f.points[0], f.points[1], f.points[2]];
@@ -580,6 +654,8 @@ impl Cad {
                         painter.line_segment([corners[i], corners[(i + 1) % 3]], stroke);
                     }
                 }
+            } else if f.fitting || parts.contains(f.id.as_str()) {
+                crate::toolbox::paint_face(painter, &f.points, fill, stroke, f.seams);
             } else {
                 painter.add(egui::Shape::convex_polygon(f.points, fill, stroke));
             }
@@ -678,6 +754,15 @@ impl Cad {
                         *status="Para mudar a altura desta parede, escolha Selecionar e clique em Editar parede.".into();
                         return;
                     }
+                    if project
+                        .elements
+                        .iter()
+                        .any(|e| matches!(e,Element::Part(p) if p.id==id))
+                    {
+                        *status =
+                            "Escolha Selecionar e Editar elemento para ajustar as medidas.".into();
+                        return;
+                    }
                     // A pending profile must be finished or cancelled before editing a different solid.
                     if tool.draft.is_none()
                         && let Some(s) = project.elements.iter().find_map(|e| match e {
@@ -758,6 +843,7 @@ pub(super) mod tests {
                     app.draw_viewport(ui);
                 }
             });
+            app.toolbox_windows(ctx);
             app.cad
                 .panel(ctx, &mut app.project, &app.active_level, &mut app.status);
         });

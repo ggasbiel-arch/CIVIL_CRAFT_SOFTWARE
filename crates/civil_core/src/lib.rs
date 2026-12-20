@@ -1,9 +1,14 @@
 //! Projeto 2 — núcleo paramétrico inicial (não contém um kernel B-Rep).
+pub mod building;
 pub mod circle;
 pub mod components;
 pub mod documentation;
+pub mod drafting;
+pub mod figure;
 pub mod geometry;
 pub mod history;
+pub mod joinery;
+pub mod kit;
 pub mod masters;
 pub mod navigation;
 pub mod sketch;
@@ -42,6 +47,7 @@ pub struct Level {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Element {
     Wall(Wall),
+    Part(kit::Part),
     Sketch(sketch::Sketch),
     Slab(Slab),
     Extrusion(geometry::Extrusion),
@@ -85,6 +91,8 @@ pub struct Wall {
     pub top_level_id: Option<String>,
     #[serde(default)]
     pub openings: Vec<walls::Opening>,
+    #[serde(default)]
+    pub caps_m: [f64; 2],
     pub id: String,
     pub level_id: String,
     pub start: [f64; 2],
@@ -105,6 +113,7 @@ impl Element {
     pub fn id(&self) -> &str {
         match self {
             Self::Wall(w) => &w.id,
+            Self::Part(p) => &p.id,
             Self::Sketch(s) => &s.id,
             Self::Slab(s) => &s.id,
             Self::Extrusion(s) => &s.id,
@@ -113,6 +122,7 @@ impl Element {
     pub fn level_id(&self) -> &str {
         match self {
             Self::Wall(w) => &w.level_id,
+            Self::Part(p) => &p.level_id,
             Self::Sketch(s) => &s.level_id,
             Self::Slab(s) => &s.level_id,
             Self::Extrusion(s) => &s.level_id,
@@ -169,6 +179,23 @@ impl Default for Project {
 }
 
 impl Project {
+    /// A view without a marker retains its last parameters so linked sheets
+    /// still work. Undo can restore the marker and resume synchronization.
+    pub fn refresh_markers(&mut self) {
+        for v in &mut self.workspace.viewpoints {
+            let Some(source) = &v.source else { continue };
+            let Some(Element::Part(p)) = self.elements.iter().find(|e| e.id() == source) else {
+                continue;
+            };
+            let Some(l) = self.levels.iter().find(|l| l.id == p.level_id) else {
+                continue;
+            };
+            if let Ok(mut updated) = p.viewpoint(l.elevation_m) {
+                updated.id.clone_from(&v.id);
+                *v = updated;
+            }
+        }
+    }
     pub fn validate(&self) -> Result<(), String> {
         if self.schema_version != SCHEMA_VERSION {
             return Err("Versão de projeto incompatível".into());
@@ -217,6 +244,9 @@ impl Project {
                     validate_wall(w)?;
                     w.validate_openings(self.wall_height(w)?)?;
                     w.validate_section(self.wall_height(w)?)?;
+                }
+                Element::Part(p) => {
+                    p.shape(level.elevation_m)?;
                 }
                 Element::Sketch(s) => s.validate()?,
                 Element::Slab(s) => validate_slab(s)?,

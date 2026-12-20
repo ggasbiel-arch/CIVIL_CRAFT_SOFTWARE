@@ -11,6 +11,7 @@ pub(super) enum DocumentAction {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Dialog {
     OpenProject,
+    OpenFigure,
     SaveProject,
     SavePdf,
 }
@@ -18,6 +19,9 @@ impl Dialog {
     #[cfg(windows)]
     fn filter(self) -> &'static str {
         match self {
+            Self::OpenFigure => {
+                "Imagens (PNG, JPEG, TIFF, BMP)\0*.png;*.jpg;*.jpeg;*.tif;*.tiff;*.bmp\0\0"
+            }
             Self::SavePdf => "Documento PDF (*.pdf)\0*.pdf\0\0",
             _ => {
                 "Projetos Civil Craft (*.bim.json)\0*.bim.json\0Arquivos JSON (*.json)\0*.json\0\0"
@@ -30,16 +34,19 @@ pub(super) fn choose_path(kind: Dialog, suggestion: &str) -> Result<Option<PathB
     use std::ffi::OsString;
     use std::os::windows::ffi::OsStringExt;
     use windows_sys::Win32::UI::{Controls::Dialogs::*, Input::KeyboardAndMouse::GetActiveWindow};
-    let save = kind != Dialog::OpenProject;
+    let save = matches!(kind, Dialog::SaveProject | Dialog::SavePdf);
     let filter: Vec<u16> = kind.filter().encode_utf16().collect();
     let title: Vec<u16> = match kind {
+        Dialog::OpenFigure => "Inserir figura\0",
         Dialog::OpenProject => "Abrir projeto\0",
         Dialog::SaveProject => "Salvar projeto\0",
         Dialog::SavePdf => "Exportar prancha em PDF\0",
     }
     .encode_utf16()
     .collect();
-    let extension: Vec<u16> = (if kind == Dialog::SavePdf {
+    let extension: Vec<u16> = (if kind == Dialog::OpenFigure {
+        "png\0"
+    } else if kind == Dialog::SavePdf {
         "pdf\0"
     } else {
         "bim.json\0"
@@ -96,7 +103,7 @@ pub(super) fn choose_path(kind: Dialog, suggestion: &str) -> Result<Option<PathB
 #[cfg(not(windows))]
 pub(super) fn choose_path(kind: Dialog, suggestion: &str) -> Result<Option<PathBuf>, String> {
     let mut picker = std::process::Command::new("zenity");
-    let save = kind != Dialog::OpenProject;
+    let save = matches!(kind, Dialog::SaveProject | Dialog::SavePdf);
     picker.args([
         "--file-selection",
         if kind == Dialog::SavePdf {

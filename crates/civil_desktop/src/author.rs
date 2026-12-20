@@ -1,6 +1,10 @@
 use super::*;
+#[path = "placement.rs"]
+mod placement;
 use crate::plan::PlanView;
+use crate::toolbox::Action;
 use civil_core::circle::{Circle, Constraint, tangent_circles};
+use civil_core::kit::{Input, Part};
 use civil_core::{
     Element, Wall,
     sketch::{self, Kind, Plane, Sketch},
@@ -16,6 +20,7 @@ type Point = [f64; 2];
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Mode {
+    Kit(Action),
     Line,
     Arc,
     Face,
@@ -30,6 +35,7 @@ pub(super) enum Mode {
 impl Mode {
     fn label(self) -> &'static str {
         match self {
+            Self::Kit(a) => a.name(),
             Self::Line => "Linha",
             Self::Arc => "Arco",
             Self::Face => "Face",
@@ -68,6 +74,8 @@ pub(super) struct Author {
     thickness: f64,
     height: f64,
     selection: Option<String>,
+    group: Vec<String>,
+    prototype: Option<Part>,
 }
 fn wall_choice(ui: &mut egui::Ui, mode: Mode, selected: bool) -> bool {
     let (r, response) = ui.allocate_exact_size(egui::vec2(206., 35.), Sense::click());
@@ -137,6 +145,7 @@ impl Author {
     }
 
     pub(super) fn reset_after_history(&mut self) {
+        self.group.clear();
         self.clear_points();
         self.selection = None;
     }
@@ -146,6 +155,8 @@ impl Author {
             return;
         }
         self.mode = mode;
+        self.group.clear();
+        self.prototype = None;
         self.clear_points();
         self.coordinate.clear();
         if mode == Mode::Arc && self.construction == Construction::Tangent {
@@ -161,6 +172,7 @@ impl Author {
     fn next_gesture(&self) -> &'static str {
         let n = self.points.len();
         match self.mode {
+            Mode::Kit(a) => a.hint(n),
             Mode::Select => "Clique em um elemento para selecioná-lo.",
             Mode::Rect | Mode::WallRect if n == 0 => "Clique no primeiro canto.",
             Mode::Rect | Mode::WallRect => "Clique no canto oposto.",
@@ -206,6 +218,9 @@ impl Author {
         })
     }
     fn add(&mut self, app: &mut StudioApp, p: Point) -> Result<(), String> {
+        if let Mode::Kit(a) = self.mode {
+            return self.place(app, a, p);
+        }
         if matches!(self.mode, Mode::Arc | Mode::WallArc)
             && self.construction != Construction::Three
         {
@@ -369,11 +384,65 @@ impl Author {
     fn draw(&mut self, app: &mut StudioApp, ui: &mut egui::Ui) -> bool {
         let mut close = false;
         let mut pull = None;
+        let mut view_to_open = None;
         ui.horizontal_wrapped(|ui| {
             ui.set_min_height(27.);
             ui.strong(self.mode.label());
             ui.separator();
             ui.label(self.next_gesture());
+            if let Mode::Kit(a) = self.mode {
+                let input = a.input();
+                if let Some(p) = &mut self.prototype {
+                    if !p.tool.initial_text().is_empty() {
+                        ui.add(
+                            egui::TextEdit::singleline(&mut p.text)
+                                .desired_width(122.)
+                                .char_limit(240)
+                                .hint_text("Texto"),
+                        );
+                    }
+                    if !p.tool.fields().is_empty() {
+                        ui.menu_button("Configurar", |ui| {
+                            crate::toolbox::fields(ui, p);
+                        });
+                    }
+                }
+                if a == Action::Marquee && !self.group.is_empty() {
+                    ui.strong(format!("{} selecionados", self.group.len()));
+                    if ui.button("Excluir seleção").clicked() {
+                        match app.cad.history.change_group(
+                            &mut app.project,
+                            self.group.iter().map(|id| (id.clone(), None)).collect(),
+                        ) {
+                            Ok(()) => {
+                                self.group.clear();
+                                app.status = "Seleção excluída. Ctrl+Z restaura o grupo.".into();
+                            }
+                            Err(e) => app.status = e,
+                        }
+                    }
+                }
+                if self.prototype.is_some()
+                    && input.extendable()
+                    && self.points.len() >= input.count()
+                {
+                    let accept = ui
+                        .button(if input == Input::Polygon {
+                            "Fechar contorno"
+                        } else {
+                            "Concluir"
+                        })
+                        .on_hover_text("Enter")
+                        .clicked()
+                        || (!ui.ctx().egui_wants_keyboard_input()
+                            && !egui::Popup::is_any_open(ui.ctx())
+                            && self.coordinate.is_empty()
+                            && ui.input(|i| i.key_pressed(egui::Key::Enter)));
+                    if accept && let Err(e) = self.finish(app) {
+                        app.status = e;
+                    }
+                }
+            }
             if self.points.len() >= 3
                 && matches!(self.mode, Mode::Face | Mode::Line | Mode::WallPolygon)
                 && ui.button("Fechar contorno").clicked()
@@ -414,6 +483,7 @@ impl Author {
             if let Some(e) = sel {
                 ui.separator();
                 ui.strong(match e {
+                    Element::Part(p) => p.tool.name(),
                     Element::Wall(_) => "Parede selecionada",
                     Element::Sketch(s) if s.kind == Kind::Face => "Face selecionada",
                     Element::Sketch(s) if s.kind == Kind::Arc => "Arco selecionado",
@@ -421,6 +491,14 @@ impl Author {
                     _ => "Elemento selecionado",
                 });
                 match e {
+                    Element::Part(p) => {
+                        if ui.button("Editar elemento").clicked() {
+                            app.toolbox.edit = Some(p.clone());
+                        }
+                        if placement::is_view(p) && ui.button("Abrir vista").clicked() {
+                            view_to_open = Some(p.clone());
+                        }
+                    }
                     Element::Wall(w) => {
                         if ui.button("Editar parede").clicked() {
                             app.wall_editor = Some(w.clone());
@@ -451,6 +529,13 @@ impl Author {
                 }
             }
         });
+        if let Some(p) = view_to_open {
+            if let Err(err) = placement::open_marker(app, &p) {
+                app.status = err;
+            } else {
+                return true;
+            }
+        }
         if matches!(self.mode, Mode::Arc | Mode::WallArc) {
             ui.horizontal_wrapped(|ui| {
                 ui.label("Construção");
@@ -486,7 +571,7 @@ impl Author {
         if self.mode != Mode::Select || self.plane != Plane::XY || self.offset != 0. {
             ui.collapsing("Medidas e plano de desenho", |ui| {
                 ui.horizontal_wrapped(|ui| {
-                    if !self.mode.wall() {
+                    if !self.mode.wall() && !matches!(self.mode, Mode::Kit(_)) {
                         ui.label("Plano");
                         for (axis, name) in [
                             (Plane::XY, "Horizontal"),
@@ -500,14 +585,15 @@ impl Author {
                             }
                         }
                     }
-                    if ui
-                        .add(
-                            egui::DragValue::new(&mut self.offset)
-                                .prefix("Deslocamento ")
-                                .suffix(" m")
-                                .speed(0.05),
-                        )
-                        .changed()
+                    if !matches!(self.mode, Mode::Kit(_))
+                        && ui
+                            .add(
+                                egui::DragValue::new(&mut self.offset)
+                                    .prefix("Deslocamento ")
+                                    .suffix(" m")
+                                    .speed(0.05),
+                            )
+                            .changed()
                     {
                         self.clear_points();
                     }
@@ -575,6 +661,9 @@ impl Author {
             documentation::render_viewpoint(&app.project, view)
         } else {
             documentation::VectorDrawing {
+                labels: vec![],
+                wall_contour_end: 0,
+                images: vec![],
                 title: String::new(),
                 lines: vec![],
             }
@@ -588,6 +677,10 @@ impl Author {
                 _ => None,
             })
             .collect();
+        drawing.wall_contour_end = drawing.lines[..drawing.wall_contour_end]
+            .iter()
+            .filter(|l| !sketch_ids.contains(l.element_id.as_str()))
+            .count();
         drawing
             .lines
             .retain(|l| !sketch_ids.contains(l.element_id.as_str()));
@@ -641,6 +734,8 @@ impl Author {
         painter.rect_filled(r, 0., Color32::from_rgb(24, 30, 35));
         self.camera.grid(r, &painter);
         let screen = |p| self.camera.screen(r, p);
+        app.toolbox
+            .paint_images(&app.project, &drawing, &painter, screen);
         let mut inside = None;
         for s in shapes.iter().filter(|s| s.kind == Kind::Face) {
             let mut mesh = egui::Mesh::default();
@@ -684,6 +779,7 @@ impl Author {
         for line in drawing
             .lines
             .iter()
+            .take(drawing.wall_contour_end)
             .filter(|l| wall_ids.contains(l.element_id.as_str()))
         {
             outline.push(screen(line.start));
@@ -721,13 +817,48 @@ impl Author {
             }
         }
         let active = Color32::from_rgb(79, 211, 184);
-        for l in &drawing.lines {
-            let color = if self.selection.as_deref() == Some(l.element_id.as_str()) {
+        let palette: std::collections::HashMap<_, _> = app
+            .project
+            .elements
+            .iter()
+            .filter_map(|e| match e {
+                Element::Part(p) => Some((p.id.as_str(), {
+                    let [r, g, b] = p.color.unwrap_or_else(|| crate::toolbox::tone(p.tool));
+                    Color32::from_rgb(r, g, b)
+                })),
+                _ => None,
+            })
+            .collect();
+        let group: std::collections::HashSet<_> = self.group.iter().collect();
+        let line_color = |id: &String| {
+            if self.selection.as_ref() == Some(id) || group.contains(id) {
                 Color32::GOLD
             } else {
-                Color32::LIGHT_GRAY
-            };
+                palette
+                    .get(id.as_str())
+                    .copied()
+                    .unwrap_or(Color32::LIGHT_GRAY)
+            }
+        };
+        for l in &drawing.lines {
+            let color = line_color(&l.element_id);
             painter.line_segment([screen(l.start), screen(l.end)], Stroke::new(1.5, color));
+        }
+        let mut text_hit = None;
+        for (pt, text, id) in &drawing.labels {
+            let pos = screen(*pt);
+            let color = line_color(id);
+            let galley =
+                painter.layout_no_wrap(text.clone(), egui::FontId::proportional(14.), color);
+            let bounds = Rect::from_center_size(pos, galley.size());
+            painter.rect_filled(bounds.expand(2.), 2., Color32::from_rgb(24, 30, 35));
+            painter.galley(bounds.min, galley, color);
+            if response
+                .hover_pos()
+                .is_some_and(|p| bounds.expand(4.).contains(p))
+            {
+                text_hit = Some(id.clone());
+            }
         }
         let mut clicked = None;
         if let Some(pos) = response.hover_pos() {
@@ -759,7 +890,9 @@ impl Author {
                 })
                 .min_by(|u, v| u.0.total_cmp(&v.0))
                 .map(|(_, p)| p);
-            let point = if ui.input(|i| i.modifiers.alt) {
+            let point = if ui.input(|i| i.modifiers.alt)
+                || matches!(self.mode,Mode::Kit(a) if a.host()||a==Action::Marquee)
+            {
                 raw
             } else {
                 vertex.or(on_edge).unwrap_or_else(|| {
@@ -778,6 +911,37 @@ impl Author {
             };
             let mut path = self.points.clone();
             path.push(point);
+            if let Mode::Kit(a) = self.mode {
+                if a == Action::Marquee && path.len() == 2 {
+                    let bounds = Rect::from_two_pos(screen(path[0]), screen(path[1]));
+                    painter.rect_filled(
+                        bounds,
+                        0.,
+                        Color32::from_rgba_unmultiplied(63, 197, 175, 35),
+                    );
+                    painter.rect_stroke(
+                        bounds,
+                        0.,
+                        Stroke::new(1.5, active),
+                        egui::StrokeKind::Inside,
+                    );
+                    path.clear();
+                } else if let Ok(preview) = self.ghost(app, a, point) {
+                    for [u, v] in preview.lines {
+                        painter.line_segment([screen(u), screen(v)], Stroke::new(1.8, active));
+                    }
+                    for (at, text) in preview.labels {
+                        painter.text(
+                            screen(at),
+                            egui::Align2::CENTER_CENTER,
+                            text,
+                            egui::FontId::proportional(14.),
+                            active,
+                        );
+                    }
+                    path.clear();
+                }
+            }
             if matches!(self.mode, Mode::Arc | Mode::WallArc)
                 && self.construction == Construction::Circumference
                 && path.len() >= 3
@@ -855,17 +1019,22 @@ impl Author {
                 }
                 let close = self.points.len() >= 3
                     && self.points.first() == Some(&point)
-                    && matches!(
+                    && (matches!(
                         self.mode,
                         Mode::Line | Mode::Face | Mode::WallPolygon | Mode::WallChain
-                    );
+                    ) || matches!(self.mode,Mode::Kit(a) if a.input()==Input::Polygon));
                 if close {
                     painter.circle_stroke(screen(point), 8., Stroke::new(2., active));
                 }
-                let caption = if close {
+                let caption = if self.mode == Mode::Kit(Action::Measure) && !self.points.is_empty()
+                {
+                    Some(placement::measure(&path))
+                } else if close {
                     Some("Fechar contorno".to_owned())
                 } else if let Some(&last) = self.points.last() {
-                    if matches!(self.mode, Mode::Rect | Mode::WallRect) {
+                    if matches!(self.mode, Mode::Rect | Mode::WallRect)
+                        || matches!(self.mode, Mode::Kit(a) if a.input()==Input::Rect)
+                    {
                         Some(format!(
                             "{:.2} × {:.2} m",
                             (point[0] - last[0]).abs(),
@@ -908,6 +1077,19 @@ impl Author {
                         .min_by(|a, b| a.0.total_cmp(&b.0))
                         .map(|(_, id)| id)
                         .or(inside);
+                    if text_hit.is_some() {
+                        self.selection = text_hit;
+                    }
+                    if response.double_clicked()
+                        && let Some(id) = &self.selection
+                        && let Some(e) = app.project.elements.iter().find(|e| e.id() == id)
+                    {
+                        match e {
+                            Element::Part(p) => app.toolbox.edit = Some(p.clone()),
+                            Element::Wall(w) => app.wall_editor = Some(w.clone()),
+                            _ => {}
+                        }
+                    }
                 } else {
                     if self.mode == Mode::WallArc
                         && self.construction == Construction::Tangent
@@ -932,7 +1114,11 @@ impl Author {
             }
             ui.ctx().request_repaint();
         }
-        if !ui.ctx().egui_wants_keyboard_input() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        if !app.toolbox.open
+            && app.toolbox.edit.is_none()
+            && !ui.ctx().egui_wants_keyboard_input()
+            && ui.input(|i| i.key_pressed(egui::Key::Escape))
+        {
             if self.points.is_empty() && self.constraints.is_empty() {
                 self.change_tool(Mode::Select);
                 self.selection = None;
@@ -1008,6 +1194,8 @@ impl StudioApp {
             thickness: 0.15,
             height: 2.8,
             selection: None,
+            group: Vec::new(),
+            prototype: None,
         });
     }
     pub(super) fn draw_author(&mut self, ui: &mut egui::Ui) -> bool {
