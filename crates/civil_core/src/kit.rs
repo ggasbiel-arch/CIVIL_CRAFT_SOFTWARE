@@ -31,7 +31,7 @@ impl Input {
 #[derive(Default, Debug)]
 pub struct Shape {
     pub faces: Vec<Vec<[f64; 3]>>,
-    /// Temporary join edges between coplanar pieces of a face with a hole.
+    /// Temporary join edges between coplanar sections of the same surface.
     /// Each entry names the two edge starts in that face's original winding.
     pub seams: std::collections::BTreeMap<usize, [usize; 2]>,
     pub lines: Vec<[Point; 2]>,
@@ -94,11 +94,44 @@ impl Tool {
         }
     }
 }
+/// Optional plan geometry, independent of dimensions. Files without this
+/// field retain the original single-plane roof or straight flight.
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Layout {
+    #[default]
+    Standard,
+    GableX,
+    GableY,
+    Hip,
+    Left,
+    Right,
+    ReturnLeft,
+    ReturnRight,
+}
+impl Layout {
+    fn standard(&self) -> bool {
+        *self == Self::Standard
+    }
+    pub fn choices(tool: Tool) -> &'static [Self] {
+        use Layout::*;
+        match tool {
+            Tool::Building(BuildingTool::Roof) => &[Standard, GableX, GableY, Hip],
+            Tool::Building(BuildingTool::Stair) => {
+                &[Standard, Left, Right, ReturnLeft, ReturnRight]
+            }
+            _ => &[Standard],
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Part {
     pub id: String,
     pub level_id: String,
     pub tool: Tool,
+    #[serde(default, skip_serializing_if = "Layout::standard")]
+    pub layout: Layout,
     pub points: Vec<Point>,
     pub values: Vec<f64>,
     pub text: String,
@@ -113,6 +146,7 @@ impl Part {
             id: "parte".into(),
             level_id: "P0".into(),
             tool,
+            layout: Layout::Standard,
             points,
             values: tool.fields().iter().map(|f| f.1).collect(),
             text: tool.initial_text().into(),
@@ -200,6 +234,9 @@ impl Part {
         Ok(cam)
     }
     pub fn shape(&self, z: f64) -> Result<Shape, String> {
+        if !Layout::choices(self.tool).contains(&self.layout) {
+            return Err("Forma incompatível com a ferramenta escolhida.".into());
+        }
         let input = self.tool.input();
         let n = self.points.len();
         if n < input.count() || n > 512 || (!input.extendable() && n != input.count()) {

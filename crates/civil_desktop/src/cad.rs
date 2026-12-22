@@ -484,8 +484,8 @@ impl Cad {
                 if area.abs() < 1e-5 {
                     continue;
                 }
-                // Deck faces are outward wound. Do not project the underside
-                // over the visible skin when sorting the strips around a hole.
+                // Segmented slabs, roofs and flights have outward winding.
+                // Keep the back faces from covering the visible surface.
                 if !seams.is_empty() && !self.wire && area > 0. {
                     continue;
                 }

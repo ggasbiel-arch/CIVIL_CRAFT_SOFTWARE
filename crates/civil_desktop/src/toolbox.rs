@@ -7,7 +7,7 @@ use civil_core::{
     building::BuildingTool as B,
     drafting::DraftTool as D,
     joinery::Fitting,
-    kit::{Input, Part, Point, Shape, Tool},
+    kit::{Input, Layout, Part, Point, Shape, Tool},
 };
 use egui::{Align2, FontId, RichText};
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -265,7 +265,8 @@ fn normalized(s: &str) -> String {
 fn search(a: Action, q: &str) -> bool {
     let keywords = match a {
         Action::Place(Tool::Building(B::Morph)) => "morph volume",
-        Action::Place(Tool::Building(B::Roof)) => "telhado",
+        Action::Place(Tool::Building(B::Roof)) => "telhado duas aguas quatro aguas cumeeira",
+        Action::Place(Tool::Building(B::Stair)) => "escada em l escada em u patamar",
         Action::Place(Tool::Building(B::Shell)) => "casca",
         Action::Place(Tool::Building(B::Column)) => "coluna",
         Action::Place(Tool::Building(B::Slab)) => "piso",
@@ -542,7 +543,110 @@ fn tile(ui: &mut egui::Ui, a: Action) -> bool {
         .on_hover_text(a.hint(0))
         .clicked()
 }
+fn layout_labels(tool: Tool, layout: Layout) -> (&'static str, &'static str) {
+    match layout {
+        Layout::Standard if tool == Tool::Building(B::Roof) => ("1 água", "Uma água"),
+        Layout::GableX => ("2 horiz.", "Duas águas · cumeeira horizontal"),
+        Layout::GableY => ("2 vert.", "Duas águas · cumeeira vertical"),
+        Layout::Hip => ("4 águas", "Quatro águas"),
+        Layout::Standard => ("Reta", "Escada reta"),
+        Layout::Left => ("L esq.", "L à esquerda"),
+        Layout::Right => ("L dir.", "L à direita"),
+        Layout::ReturnLeft => ("U esq.", "U à esquerda"),
+        Layout::ReturnRight => ("U dir.", "U à direita"),
+    }
+}
+fn layout_picker(ui: &mut egui::Ui, p: &mut Part) -> bool {
+    let options = Layout::choices(p.tool);
+    if options.len() == 1 {
+        return false;
+    }
+    let mut chosen = None;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.;
+        for &layout in options {
+            let (label, title) = layout_labels(p.tool, layout);
+            let (r, res) = ui.allocate_exact_size(egui::vec2(64., 62.), Sense::click());
+            res.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, title));
+            let active = p.layout == layout;
+            let color = if active {
+                Color32::from_rgb(14, 105, 92)
+            } else {
+                Color32::from_rgb(43, 73, 82)
+            };
+            let paint = ui.painter();
+            let fill = if active {
+                Color32::from_rgb(203, 236, 224)
+            } else if res.hovered() || res.has_focus() {
+                Color32::from_rgb(218, 233, 236)
+            } else {
+                Color32::from_rgb(237, 243, 245)
+            };
+            paint.rect_filled(r, 5., fill);
+            if active || res.has_focus() {
+                paint.rect_stroke(r, 5., Stroke::new(1.2, color), egui::StrokeKind::Inside);
+            }
+            let mut demo = sample(p.tool);
+            demo.layout = layout;
+            if p.tool == Tool::Building(B::Stair) {
+                demo.points[1] = [0., 2.2];
+                demo.values[2] = 8.;
+            }
+            if let Ok(mut shape) = demo.shape(0.) {
+                // Use the model's actual plan, with ascent oriented upwards.
+                shape.faces.clear();
+                let area = Rect::from_center_size(
+                    r.center_top() + egui::vec2(0., 22.),
+                    egui::vec2(48., 32.),
+                );
+                draw_thumb(paint, area, &shape, tone(p.tool));
+            }
+            paint.text(
+                r.center_bottom() - egui::vec2(0., 6.),
+                Align2::CENTER_BOTTOM,
+                label,
+                FontId::proportional(12.),
+                color,
+            );
+            if res
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text(title)
+                .clicked()
+            {
+                chosen = Some(layout);
+            }
+        }
+    });
+    if let Some(choice) = chosen {
+        p.layout = choice
+    }
+    ui.label(layout_labels(p.tool, p.layout).1);
+    if p.tool == Tool::Building(B::Stair) && p.layout != Layout::Standard {
+        ui.small("Trace o primeiro lance. O patamar e a volta são automáticos.");
+    }
+    chosen.is_some()
+}
+pub(super) fn layout_button(ui: &mut egui::Ui, p: &mut Part) {
+    if Layout::choices(p.tool).len() > 1 {
+        ui.menu_button(
+            format!("Forma · {}", layout_labels(p.tool, p.layout).0),
+            |ui| {
+                ui.set_min_width(if p.tool == Tool::Building(B::Stair) {
+                    336.
+                } else {
+                    268.
+                });
+                if layout_picker(ui, p) {
+                    ui.close();
+                }
+            },
+        );
+    }
+}
 pub(super) fn fields(ui: &mut egui::Ui, p: &mut Part) {
+    if !p.points.is_empty() {
+        layout_picker(ui, p);
+    }
     if !p.tool.initial_text().is_empty() {
         ui.horizontal(|ui| {
             ui.label("Texto");
@@ -558,7 +662,13 @@ pub(super) fn fields(ui: &mut egui::Ui, p: &mut Part) {
         .spacing([12., 6.])
         .show(ui, |ui| {
             for ((label, _), value) in p.tool.fields().iter().zip(&mut p.values) {
-                ui.label(*label);
+                ui.label(
+                    if p.layout != Layout::Standard && *label == "Inclinação em Y (%)" {
+                        "Inclinação das águas (%)"
+                    } else {
+                        *label
+                    },
+                );
                 let count = matches!(
                     *label,
                     "Colunas" | "Fileiras" | "Degraus" | "Eixos X" | "Eixos Y"

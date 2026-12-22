@@ -84,6 +84,62 @@ class KitInspection(unittest.TestCase):
             with self.subTest(tool=item["tool"]):
                 self.assert_invalid({**item, "values": item["values"] + [0]})
                 self.assert_invalid({**item, "points": []})
+                validate_project({**self.project, "elements": [dict(item, layout="standard")]})
+
+    def test_layout_matches_tool(self):
+        roof = part("building", "roof", LINE, [25, .12, 3, 0, 1, 0, 0])
+        for layout in (None, [], {}, 1, True, "", "left", "gable_z"):
+            with self.subTest(layout=layout):
+                self.assert_invalid(dict(roof, layout=layout))
+        for item in [
+            part("building", "slab", LINE, [.15, 0, 0, 1, 0, 0]),
+            part("building", "stair", LINE, [1, 3, 16, .12, 0]),
+            part("draft", "ellipse", LINE, []),
+            part("camera", None, LINE, [1.6, 1.4, 55], "Entrada"),
+        ]:
+            self.assert_invalid(dict(item, layout="hip"))
+
+    def test_stair_landings(self):
+        stair = part("building", "stair", LINE, [1, 2.88, 1, .12, 0])
+        validate_project({**self.project, "elements": [stair]})
+        for values in ([.00001, 3, 16, .12, 0], [1, .00025, 3, .12, 0], [1, 3, 16, .00001, 0]):
+            self.assert_invalid(dict(stair, layout="left", values=values))
+        self.assert_invalid(dict(stair, layout="right", points=[[0, 0], [.00001, 0]],
+                                 values=[1, 3, 16, .12, 0]))
+        for layout in ("left", "right", "return_left", "return_right"):
+            for count in (1, 2, 15, 16.5, 128, 129):
+                with self.subTest(layout=layout, count=count):
+                    item = dict(stair, layout=layout, values=[1, 2.88, count, .12, 0])
+                    if count in (2, 15, 128):
+                        validate_project({**self.project, "elements": [item]})
+                    else:
+                        self.assert_invalid(item)
+
+    def test_roof_layouts_and_skylight(self):
+        # Ordem invertida e centro deslocado para detectar dependência da origem global.
+        roof = part("building", "roof", [[16, 24], [10, 20]], [25, .12, 3, 0, 1, 0, 0])
+        for layout in ("gable_x", "gable_y", "hip"):
+            item = dict(roof, layout=layout)
+            validate_project({**self.project, "elements": [item]})
+            self.assert_invalid(dict(item, points=[[0, 0], [4, .00005]]))
+            self.assert_invalid(dict(item, values=[25, .00001, 3, 0, 1, 0, 0]))
+            for slope in (-10, 0, .00001):
+                self.assert_invalid(dict(item, values=[slope, .12, 3, 0, 1, 0, 0]))
+            self.assert_invalid(dict(item, values=[25, .12, 3, 1, 1, 0, 0]))
+        for layout, dx, dy, fits in [
+            ("gable_x", 0, -.5001, True), ("gable_x", 1, .50005, False),
+            ("gable_y", .5001, 0, True), ("gable_y", -.5, 1, False),
+            ("hip", 0, 1, True), ("hip", 0, -1, True),
+            ("hip", 2.25, 0, True), ("hip", -2.25, 0, True),
+            ("hip", 2, 0, False), ("hip", -2.00005, 0, False),
+            ("hip", 1.75, 1, False), ("hip", 0, 1.49999, False),
+        ]:
+            with self.subTest(layout=layout, dx=dx, dy=dy):
+                item = dict(roof, layout=layout, values=[25, .12, 3, 1, 1, dx, dy])
+                if fits:
+                    validate_project({**self.project, "elements": [item]})
+                else:
+                    self.assert_invalid(item)
 
     def test_bad_data(self):
         zone = part("building", "zone", POLYGON, [3, 0], "Sala")

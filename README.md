@@ -11,6 +11,8 @@ Pressione **K** ou clique em **Ver todas** na barra. Há 74 entradas distribuíd
 3. Escolha **Selecionar** e dê dois cliques no elemento em planta para mudar as medidas. Para percursos e contornos, **Enter** conclui o desenho e **Esc** cancela.
 4. Em **Vistas**, posicione uma câmera ou um corte e clique em **Abrir vista**. A vista passa a aparecer no Navegador.
 
+Em **Construção → Cobertura** ou **Construção → Escada**, use **Forma** antes de desenhar. Escolha o telhado de uma, duas ou quatro águas ou a escada reta, em L ou em U. Para uma escada com patamar, marque só o primeiro lance. A prévia mostra a volta completa. Dê dois cliques com **Selecionar** para trocar a forma mais tarde.
+
 Veja a [relação de ferramentas e limites por grupo](docs/COBERTURA_DAS_FERRAMENTAS.md), com as páginas consultadas da referência brasileira. A implementação cobre operações iniciais de construção, desenho, documentação e instalações. As peças de instalações são independentes e os símbolos de estrutura não realizam cálculos.
 
 Projetos anteriores continuam legíveis. Para preservar uma cópia compatível com versões antigas, use **Arquivo → Salvar como** antes de acrescentar novos tipos de elemento.

@@ -1,6 +1,8 @@
 //! Modelagem por parâmetros. As faces convexas e os símbolos em planta são
 //! regenerados no sistema métrico do pavimento, sem persistir cópias da malha.
-use crate::kit::{Input, Part, Point, Shape};
+use crate::kit::{Input, Layout, Part, Point, Shape};
+mod roofs;
+mod stairs;
 use crate::sketch::{distance, triangles};
 use serde::{Deserialize, Serialize};
 use std::f64::consts::{PI, TAU};
@@ -112,7 +114,8 @@ impl BuildingTool {
             Input::Polygon => (3..=256).contains(&points.len()),
             Input::Triple => points.len() == 3,
         };
-        if !count_ok
+        if !Layout::choices(crate::kit::Tool::Building(self)).contains(&p.layout)
+            || !count_ok
             || v.len() != self.fields().len()
             || !z.is_finite()
             || points
@@ -140,6 +143,9 @@ impl BuildingTool {
                         frame.outline(&mut s, &r);
                         frame.plate(&mut s, r, z + v[2], v[3] / len, v[1]);
                     }
+                    Stair if p.layout != Layout::Standard => {
+                        stairs::turn(&mut s, frame, len, v, z, p.layout)?
+                    }
                     Stair | Ramp => flight(&mut s, frame, len, v, z, self == Stair)?,
                     _ => curtain(&mut s, frame, len, v, z)?,
                 }
@@ -155,7 +161,7 @@ impl BuildingTool {
                 positive(&[(a[0] - b[0]).abs(), (a[1] - b[1]).abs()])?;
                 outline(&mut s, &bounds);
                 match self {
-                    Roof | Slab => deck(&mut s, self, bounds, v, z)?,
+                    Roof | Slab => deck(&mut s, self, bounds, v, z, p.layout)?,
                     Terrain => terrain(&mut s, bounds, v, z)?,
                     _ => vault(&mut s, bounds, v, z)?,
                 }
@@ -402,15 +408,32 @@ fn round_fixture(
 
 // Fecha a placa entre o contorno externo e o vão, sem sobrepor blocos.
 // Os quatro trapézios deixam o furo livre na face superior e na inferior.
-fn deck(s: &mut Shape, kind: BuildingTool, r: [Point; 4], v: &[f64], z: f64) -> Result<(), String> {
+fn deck(
+    s: &mut Shape,
+    kind: BuildingTool,
+    r: [Point; 4],
+    v: &[f64],
+    z: f64,
+    layout: Layout,
+) -> Result<(), String> {
     let roof = kind == BuildingTool::Roof;
     let i = if roof { 3 } else { 2 };
     let thickness = v[i - 2];
     positive(&[thickness])?;
     let [x, y] = r[0];
     let [u, w] = r[2];
+    let fold = if layout != Layout::Standard {
+        positive(&[v[0]])
+            .map_err(|_| "Use uma inclinação positiva para o telhado com várias águas.")?;
+        Some(roofs::Planes::new(r, layout, z + v[2], v[0] / 100.))
+    } else {
+        None
+    };
     let surface = |ring: [Point; 4], dz| {
         ring.map(|p| {
+            if let Some(planes) = &fold {
+                return at(p, planes.height(p) + dz);
+            }
             let rise = if roof { v[0] * (p[1] - y) / 100. } else { 0. };
             at(p, z + v[i - 1] + rise + dz)
         })
@@ -421,7 +444,11 @@ fn deck(s: &mut Shape, kind: BuildingTool, r: [Point; 4], v: &[f64], z: f64) -> 
         if v[i + 1] < 0. {
             return Err("Comprimento do vão inválido.".into());
         }
-        loft(s, &bottom, &top);
+        if let Some(planes) = &fold {
+            planes.build(s, None, thickness);
+        } else {
+            loft(s, &bottom, &top);
+        }
         return Ok(());
     }
     positive(&v[i..i + 2])?;
@@ -435,19 +462,28 @@ fn deck(s: &mut Shape, kind: BuildingTool, r: [Point; 4], v: &[f64], z: f64) -> 
     if margin < MIN {
         return Err("Reduza ou reposicione a abertura para caber no contorno.".into());
     }
+    let margin = if let Some(planes) = &fold {
+        let available = planes.clearance(opening)?;
+        planes.build(s, Some(opening), thickness);
+        margin.min(available)
+    } else {
+        margin
+    };
     outline(s, &opening);
     let inner_top = surface(opening, 0.);
     let inner_base = surface(opening, -thickness);
-    sides(s, &bottom, &top);
     sides(s, &inner_top, &inner_base);
-    for k in 0..4 {
-        let j = (k + 1) % 4;
-        s.seams.insert(s.faces.len(), [1, 3]);
-        s.seams.insert(s.faces.len() + 1, [0, 2]);
-        s.faces
-            .push(vec![top[k], top[j], inner_top[j], inner_top[k]]);
-        s.faces
-            .push(vec![bottom[k], inner_base[k], inner_base[j], bottom[j]]);
+    if fold.is_none() {
+        sides(s, &bottom, &top);
+        for k in 0..4 {
+            let j = (k + 1) % 4;
+            s.seams.insert(s.faces.len(), [1, 3]);
+            s.seams.insert(s.faces.len() + 1, [0, 2]);
+            s.faces
+                .push(vec![top[k], top[j], inner_top[j], inner_top[k]]);
+            s.faces
+                .push(vec![bottom[k], inner_base[k], inner_base[j], bottom[j]]);
+        }
     }
     if roof {
         // Ressalto da claraboia paralelo à água da cobertura.
@@ -530,6 +566,11 @@ fn vault(s: &mut Shape, r: [Point; 4], v: &[f64], z: f64) -> Result<(), String> 
     Ok(())
 }
 
+// Reserve espaço para o texto horizontal mesmo quando o lance estiver na vertical.
+fn label_offset(f: Frame, w: f64) -> f64 {
+    w * 0.5 + 0.32 * f.x[0].abs() + 1.12 * f.x[1].abs()
+}
+
 fn flight(s: &mut Shape, f: Frame, len: f64, v: &[f64], z: f64, steps: bool) -> Result<(), String> {
     let (w, h) = (v[0], v[1]);
     let (n, t, base) = if steps {
@@ -543,12 +584,9 @@ fn flight(s: &mut Shape, f: Frame, len: f64, v: &[f64], z: f64, steps: bool) -> 
     let ring = rect(0., -w / 2., len, w / 2.);
     f.outline(s, &ring);
     let point = |x, y, dz| at(f.xy([x, y]), base + dz);
-    let top = ring.map(|[x, y]| point(x, y, if x == 0. { 0. } else { h }));
-    let bottom = top.map(|[x, y, h]| [x, y, h - t]);
-    sides(s, &bottom, &top);
-    s.faces.push(bottom.into_iter().rev().collect());
     if steps {
-        // Cada espelho e piso compartilha com a laje de apoio a mesma diagonal.
+        // Dividir a base por degrau permite ordenar as superfícies em
+        // perspectiva sem que uma única placa encubra o lance inteiro.
         for i in 0..n {
             let (x, z) = (i as f64 * run, i as f64 * rise);
             let (u, r) = if i + 1 == n {
@@ -564,18 +602,40 @@ fn flight(s: &mut Shape, f: Frame, len: f64, v: &[f64], z: f64, steps: bool) -> 
                 point(u, -w / 2., r),
                 point(u, w / 2., r),
             ];
-            s.faces.extend([
-                vec![a, c, d, b],
-                vec![c, e, g, d],
-                vec![a, e, c],
-                vec![b, d, g],
-            ]);
+            let [lo_a, lo_b, lo_e, lo_g] = [a, b, e, g].map(|[x, y, z]| [x, y, z - t]);
+            let first = i == 0;
+            let last = i + 1 == n;
+            s.faces.extend([vec![a, c, d, b], vec![c, e, g, d]]);
+            if first {
+                s.faces.push(vec![lo_b, lo_a, a, b]);
+            }
+            if last {
+                s.faces.push(vec![lo_e, lo_g, g, e]);
+            }
+            // As juntas entre dois trechos do mesmo plano não são arestas
+            // visíveis. Os extremos externos continuam fechados.
+            for (face, prev, next) in [
+                (vec![lo_a, lo_e, e, c, a], 4, 1),
+                (vec![lo_g, lo_b, b, d, g], 1, 4),
+                (vec![lo_b, lo_g, lo_e, lo_a], 3, 1),
+            ] {
+                if !first || !last {
+                    s.seams.insert(
+                        s.faces.len(),
+                        [
+                            if first { next } else { prev },
+                            if last { prev } else { next },
+                        ],
+                    );
+                }
+                s.faces.push(face);
+            }
             if i != 0 {
                 s.lines.push([f.xy([x, -w / 2.]), f.xy([x, w / 2.])]);
             }
         }
     } else {
-        s.faces.push(top.to_vec());
+        f.plate(s, ring, base, h / len, t);
     }
     let tip = 0.9 * len;
     s.lines.push([f.xy([len * 0.1, 0.]), f.xy([tip, 0.])]);
@@ -590,7 +650,7 @@ fn flight(s: &mut Shape, f: Frame, len: f64, v: &[f64], z: f64, steps: bool) -> 
     } else {
         format!("{:.1} %", h * 100. / len).replace('.', ",")
     };
-    s.labels.push((f.xy([len / 2., w * 0.66]), label));
+    s.labels.push((f.xy([len / 2., label_offset(f, w)]), label));
     Ok(())
 }
 
@@ -1081,6 +1141,115 @@ mod tests {
             assert!(invalid.shape(0.).is_err());
         }
     }
+    #[test]
+    fn roof_ridge_and_hip_meet_at_the_expected_heights() {
+        for (layout, x, y, peak, ridges) in [
+            (Layout::GableX, 6., 4., 0.5, 1),
+            (Layout::GableY, 6., 4., 0.75, 1),
+            (Layout::Hip, 6., 4., 0.5, 5),
+            (Layout::Hip, 4., 6., 0.5, 5),
+            (Layout::Hip, 4., 4., 0.5, 4),
+        ] {
+            let mut p = part(Roof);
+            p.points[0] = [x, y];
+            p.layout = layout;
+            let data = serde_json::to_string(&p).unwrap();
+            let restored: Part = serde_json::from_str(&data).unwrap();
+            assert_eq!(p, restored);
+            let s = restored.shape(1.).unwrap();
+            assert_eq!(s.lines.len(), 4 + ridges, "{layout:?}");
+            close(volume(&s), x * y * p.values[1]);
+            let top = s
+                .faces
+                .iter()
+                .flatten()
+                .map(|v| v[2])
+                .fold(f64::NEG_INFINITY, f64::max);
+            close(top, 4. + peak);
+            if layout == Layout::Hip && x == y {
+                assert!(s.lines[4..].iter().all(|line| line.contains(&[2., 2.])));
+            }
+            p.points.reverse();
+            let rev = p.shape(1.).unwrap();
+            assert_eq!(s.faces, rev.faces);
+            assert_eq!(s.lines, rev.lines);
+        }
+    }
+    #[test]
+    fn skylight_inside_one_panel_leaves_a_closed_shell() {
+        use std::collections::BTreeMap;
+        for (layout, dx, dy) in [
+            (Layout::GableX, 0., -1.),
+            (Layout::GableY, 1.5, 0.),
+            (Layout::Hip, -2., 0.),
+            (Layout::Hip, 0.4, 1.),
+            (Layout::Hip, 1.9, 0.),
+            (Layout::Hip, 0., -1.),
+        ] {
+            let mut p = part(Roof);
+            p.layout = layout;
+            p.values[3..].copy_from_slice(&[0.6, 0.8, dx, dy]);
+            let s = p.shape(4.).unwrap();
+            close(
+                volume(&s),
+                (24. - 0.6 * 0.8) * 0.12 + (0.7 * 0.9 - 0.6 * 0.8) * 0.08,
+            );
+            let mut net = BTreeMap::new();
+            // Every oriented edge must occur once in each direction.
+            for face in &s.faces {
+                for (a, b) in pairs(face) {
+                    let a = a.map(|x| (x * 1e7).round() as i64);
+                    let b = b.map(|x| (x * 1e7).round() as i64);
+                    assert_ne!(a, b);
+                    *net.entry((a, b)).or_insert(0) += 1;
+                    *net.entry((b, a)).or_insert(0) -= 1;
+                }
+            }
+            assert!(net.values().all(|&v| v == 0), "{layout:?} {dx} {dy}");
+            assert!(!s.seams.is_empty());
+            p.values[5] = 0.;
+            p.values[6] = 0.;
+            assert!(p.shape(0.).is_err());
+        }
+    }
+
+    #[test]
+    fn flights_keep_side_faces_and_soffit_local_to_each_tread() {
+        let mut p = part(Stair);
+        p.points = vec![[0., 0.], [4., 0.]];
+        for n in [1, 2, 8, 16, 128] {
+            p.values[2] = n as f64;
+            let s = p.shape(0.).unwrap();
+            close(volume(&s), 4. * 1.1 * (0.12 + 2.88 / (2. * n as f64)));
+            for face in &s.faces {
+                for (&a, &b) in face.iter().zip(face.iter().cycle().skip(1)) {
+                    assert!((a[0] - b[0]).abs() <= 4. / n as f64 + 1e-8);
+                }
+            }
+            assert_eq!(s.seams.len(), if n > 1 { 3 * n } else { 0 });
+        }
+    }
+    #[test]
+    fn layouts_validate_host_pitch_and_limits() {
+        let mut p = part(Roof);
+        assert!(!serde_json::to_string(&p).unwrap().contains("layout"));
+        p.layout = Layout::Left;
+        assert!(p.shape(0.).is_err());
+        p.layout = Layout::GableX;
+        p.values[3..].copy_from_slice(&[1., 1., 0., 0.5001]);
+        assert!(p.shape(0.).is_ok());
+        p.values[6] = 0.50005;
+        assert!(p.shape(0.).is_err());
+        p.values[3] = 0.;
+        p.values[0] = -30.;
+        assert!(p.shape(0.).is_err());
+        p.layout = Layout::Standard;
+        assert!(p.shape(0.).is_ok());
+        let mut q = part(Slab);
+        q.layout = Layout::Hip;
+        assert!(q.shape(0.).is_err());
+    }
+
     #[test]
     fn decks_with_holes_only_show_physical_edges() {
         use crate::{Element, Project, documentation::model_wireframe};

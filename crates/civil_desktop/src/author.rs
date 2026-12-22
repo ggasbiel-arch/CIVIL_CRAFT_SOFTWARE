@@ -172,6 +172,21 @@ impl Author {
     fn next_gesture(&self) -> &'static str {
         let n = self.points.len();
         match self.mode {
+            Mode::Kit(_)
+                if self.prototype.as_ref().is_some_and(|p| {
+                    p.layout != civil_core::kit::Layout::Standard
+                        && p.tool
+                            == civil_core::kit::Tool::Building(
+                                civil_core::building::BuildingTool::Stair,
+                            )
+                }) =>
+            {
+                if n == 0 {
+                    "Marque o início da subida."
+                } else {
+                    "Marque o fim do primeiro lance, antes do patamar."
+                }
+            }
             Mode::Kit(a) => a.hint(n),
             Mode::Select => "Clique em um elemento para selecioná-lo.",
             Mode::Rect | Mode::WallRect if n == 0 => "Clique no primeiro canto.",
@@ -401,6 +416,7 @@ impl Author {
                                 .hint_text("Texto"),
                         );
                     }
+                    crate::toolbox::layout_button(ui, p);
                     if !p.tool.fields().is_empty() {
                         ui.menu_button("Configurar", |ui| {
                             crate::toolbox::fields(ui, p);
