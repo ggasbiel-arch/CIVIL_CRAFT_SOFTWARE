@@ -105,6 +105,10 @@ _POSITIVE = {
     "truss": (0, 1, 2), "branch": (0, 1, 2, 3, 4), "outlet": (0, 1, 2),
     "elbow": (0, 1, 3), "transition": (0, 1, 2),
 }
+_LAYOUTS = {
+    "roof": ("gable_x", "gable_y", "hip"),
+    "stair": ("left", "right", "return_left", "return_right"),
+}
 _INTEGERS = {
     "truss": [(3, 1, 64)],
     "stair": [(2, 1, 128)], "curtain_wall": [(1, 1, 24), (2, 1, 12)],
@@ -114,6 +118,34 @@ _INTEGERS = {
 
 def _number(v: object) -> bool:
     return type(v) in (float, int) and abs(v) <= 1e7
+
+
+def _validate_multi_roof(layout: str, points: list[list[float]], values: list[float]) -> None:
+    margin = 1e-4
+    if values[0] < margin:
+        raise ValueError("Informe uma inclinação positiva para todas as águas")
+    span_x, span_y = (abs(a - b) for a, b in zip(*points))
+    if min(values[1], span_x, span_y) < margin:
+        raise ValueError("Confira as dimensões da cobertura e sua espessura")
+    width, depth, dx, dy = values[-4:]
+    if not width:
+        return
+    half_x, half_y = span_x / 2, span_y / 2
+    if min(width, depth, half_x - abs(dx) - width / 2, half_y - abs(dy) - depth / 2) < margin:
+        raise ValueError("Confira as medidas da claraboia e sua distância ao beiral")
+    if layout == "gable_x":
+        fits = abs(dy) >= depth / 2 + margin
+    elif layout == "gable_y":
+        fits = abs(dx) >= width / 2 + margin
+    else:
+        # Em quatro águas, o mesmo beiral deve ser o mais próximo nos quatro cantos.
+        distances = [(half_x + x, half_x - x, half_y + y, half_y - y)
+                     for x in (dx - width / 2, dx + width / 2)
+                     for y in (dy - depth / 2, dy + depth / 2)]
+        fits = any(all(d[i] + margin <= d[j] for d in distances for j in range(4) if j != i)
+                   for i in range(4))
+    if not fits:
+        raise ValueError("Posicione a claraboia em uma única água, longe da cumeeira e dos espigões")
 
 
 def validate_part(element: dict) -> None:
@@ -132,6 +164,9 @@ def validate_part(element: dict) -> None:
     else:
         raise ValueError("Família de ferramentas inválida")
 
+    layout = element.get("layout", "standard")
+    if layout != "standard" and (family != "building" or layout not in _LAYOUTS.get(kind, ())):
+        raise ValueError("Forma incompatível com a ferramenta")
     text = element.get("text")
     if (not isinstance(text, str) or len(text) > 240
             or (kind in _REQUIRED_TEXT and not text.strip())
@@ -175,12 +210,20 @@ def validate_part(element: dict) -> None:
         raise ValueError("Confira os parâmetros da ferramenta")
     if family == "camera" and not 10 <= values[2] <= 140:
         raise ValueError("Campo de visão inválido")
+    if kind == "stair" and layout != "standard":
+        width, rise, count, thickness, _ = values
+        if count < 2:
+            raise ValueError("Use pelo menos dois degraus na escada com patamar")
+        if min(width, thickness, rise * (count // 2) / count, math.dist(*points)) < 1e-4:
+            raise ValueError("Confira a largura, a espessura, o comprimento e o desnível dos lances")
     if kind in ("slab", "roof"):
         width, depth, dx, dy = values[-4:]
         if (width < 0 or depth < 0 or (width and (
                 not depth or width + 2 * abs(dx) >= abs(points[0][0] - points[1][0])
                 or depth + 2 * abs(dy) >= abs(points[0][1] - points[1][1])))):
             raise ValueError("Abertura fora do contorno")
+        if layout != "standard":
+            _validate_multi_roof(layout, points, values)
 
 
 def validate_fittings(element: dict) -> None:

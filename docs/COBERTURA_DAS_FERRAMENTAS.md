@@ -19,13 +19,19 @@ A coluna **Páginas** indica onde consultar o assunto no *Guia de Referência do
 |---|---|---|---|
 | Pilar, Viga | Posicione um pilar e ajuste a rotação ou o deslocamento do topo. Marque as extremidades da viga e defina o desnível. | Seções retangulares, sem composição por vários segmentos ou perfis de aço de catálogo. | 827–897, 905 |
 | Treliça | Marque as extremidades e ajuste a altura, as seções e o número de divisões. | Banzos paralelos com diagonais alternadas. A geometria não dimensiona os perfis. | 1623–1627 |
-| Laje, Cobertura | Marque cantos opostos. Ajuste espessura e altura. Na cobertura, defina a inclinação em Y. | Retangulares. A cobertura tem uma água. Faltam contornos livres e encontros automáticos entre águas. | 908–959, 1055–1064, 4297–4302, 4308–4310 |
+| Laje, Cobertura | Escolha **Forma** na cobertura e marque cantos opostos. A opção de duas águas permite cumeeira horizontal ou vertical. A de quatro calcula os espigões e cria um ápice em plantas quadradas. | Contorno retangular. Todas as águas compartilham inclinação e altura dos beirais. Faltam contornos livres e ajustes por água. | 908–959, 1055–1064, 4297–4302, 4308–4310 |
 | Membrana, Malha de terreno | Defina um retângulo. Na membrana, ajuste o arco e a espessura. No terreno, informe as cotas dos quatro cantos e do centro. | Uma abóbada extrudida e um terreno com cinco pontos. Faltam cascas de revolução, malhas irregulares e edição livre da triangulação. | 992–1052, 1068–1074, 4303–4307, 4311–4312 |
-| Escada, Rampa, Guarda-corpo | Marque início e fim do lance ou trace o percurso dos postes. Ajuste largura, altura, degraus ou espaçamento conforme a peça. | Lances retos. O guarda-corpo tem traçado independente. Faltam patamares automáticos e vínculo com a escada. | 1218–1262, 1344–1418, 1619–1622 |
+| Escada, Rampa, Guarda-corpo | Em **Forma**, escolha escada reta, em L ou em U. Marque o início e o fim do primeiro lance. O patamar horizontal e o segundo lance acompanham a escolha. Trace a rampa ou o percurso dos postes de forma independente. | A rampa é reta. O patamar tem a profundidade da largura do lance. O U não tem vão central. Faltam leques, patamares personalizados e guarda-corpo vinculado. | 1218–1262, 1344–1418, 1619–1622 |
 | Parede cortina | Marque o eixo. Defina a grade de montantes, travessas e painéis. | Fachada reta com divisões regulares. Faltam substituição de painéis individuais e componentes de abertura. | 1107–1133 |
 | Zona | Contorne o ambiente e informe nome e pé-direito. A etiqueta mostra área e volume. | A área vem do polígono manual. O volume é a área vezes o pé-direito. As paredes e coberturas não recortam a zona automaticamente. | 1076–1105, 4313–4321 |
 | Forma livre | Desenhe um polígono. Ajuste altura, escala e deslocamento do topo. | Seções inferior e superior correspondentes. Faltam edição topológica arbitrária e subdivisão de faces. | 1429, 4322–4326 |
 | Objeto (mesa), Luminária | Clique para colocar uma mesa ou uma luminária pendente. Ajuste dimensões e posição. | Um modelo por ferramenta. Faltam catálogo de famílias, biblioteca GDL e simulação luminotécnica. | 4327–4359 |
+
+### Como escolher a forma
+
+- Em **Cobertura → Forma**, compare as plantas em miniatura. Com duas águas, escolha a direção da cumeeira. Com quatro, o Civil Craft acompanha o maior lado do retângulo. Edite a inclinação em **Configurar**. Para instalar uma claraboia, marque um ponto afastado da cumeeira e dos espigões. O guia ilustra os encontros nas pp. 916–924 e os recortes na p. 952.
+- Em **Escada → Forma**, considere a esquerda ou a direita de quem sobe. O comprimento indicado vai até o início do patamar. Com 15 degraus, por exemplo, o programa coloca 7 no primeiro lance e 8 no segundo. A profundidade do piso e a altura do espelho permanecem uniformes. Essa divisão automática é uma escolha do Civil Craft. Consulte os exemplos de traçado e patamares nas pp. 1220–1223, 1231–1232 e 1238–1241 do guia.
+- Para mudar uma peça já desenhada, dê dois cliques nela com **Selecionar**, escolha outra miniatura e confira a prévia antes de aplicar. Se a claraboia passar a cruzar um encontro, desloque-a ou ajuste as medidas.
 
 ## Aberturas
 
@@ -34,7 +40,7 @@ A coluna **Páginas** indica onde consultar o assunto no *Guia de Referência do
 | Porta, Janela | Clique na parede. Em **Editar parede → Aberturas**, escolha uma ou duas folhas, sentido, marco e ângulos independentes para planta e 3D. | Esquadrias retangulares de abrir sobre paredes verticais. Na parede curva, cada vão pode ocupar até um quarto de volta. O vidro aparece opaco. | 1591–1610, 4360–4369, 4446–4457 |
 | Janela de canto | Clique na junção de duas paredes retas. | Duas janelas editáveis separadamente após a inserção. Falta o vínculo permanente de canto. | 1611–1612, 4484 |
 | Vão livre, Abertura na laje | Clique na parede ou dentro da laje. Para alterar o recorte, edite o elemento que o contém. | Vãos retangulares passantes. Na parede, os intervalos ao longo do eixo devem ser distintos. A laje aceita um recorte. | 1062, 1482–1513, 1605 |
-| Claraboia | Marque o centro na cobertura. Ajuste as dimensões e os deslocamentos na peça. | Um recorte retangular com moldura por cobertura, sem painel móvel e sem inserção em membranas. | 1613–1617, 4370–4373 |
+| Claraboia | Marque o centro na cobertura. Ajuste as dimensões e os deslocamentos na peça. | Um recorte retangular com moldura por cobertura, inteiramente dentro de uma água. Sem painel móvel e sem inserção em membranas. | 1613–1617, 4370–4373 |
 | Fim de parede | Clique junto à extremidade. Em **Editar parede → Acabamento das pontas**, ajuste a espessura ou desative o acabamento. | Perfil retangular da altura da parede vertical. Faltam perfis próprios e retornos de camadas. | 1618, 4428–4429 |
 
 ## Desenho, cotas e texto
